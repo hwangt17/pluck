@@ -674,6 +674,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// `onTable` runs (on this thread) when Pluck starts reading a table's cells.
     private func textItem(from image: CGImage, at url: URL, kind: CaptureKind, onTable: () -> Void) throws -> TextCapture {
         var lineBoxes: [CGRect] = []
+        var lineTexts: [String] = []
         var wordBoxes: [CGRect] = []
         let recordLines: ([CGRect]) -> Void = { lineBoxes = $0 }
         // Copy Text over a terminal: rows Claude Code or the terminal wrapped at the window's width go back together.
@@ -684,7 +685,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             optical = (kind == .terminal || kind == .exactTerminal)
                 ? try recognizeTerminalCapture(image, reportLines: recordLines)
                 : try recognizeCapture(image, asTable: kind == .table || kind == .markdown, terminal: terminal, reportWords: { wordBoxes = $0 },
-                                       reportLines: recordLines, reportReflow: { reflow = $0 })
+                                       reportLines: recordLines, reportLineTexts: { lineTexts = $0 }, reportReflow: { reflow = $0 })
         } catch RecognitionError.noText {
             // Vision may return no observation for a single period or semicolon.
             guard kind == .text || kind == .terminal || kind == .exactTerminal, AXIsProcessTrusted(),
@@ -729,6 +730,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var nativeText: NSPasteboardItem?
         if textOrTable, tableRequested || table != nil { onTable() }
         if AXIsProcessTrusted(), let rect = captureRectangle(at: url) {
+            let started = ProcessInfo.processInfo.systemUptime
             let anchors = screenLines(lineBoxes, in: rect)
             if textOrTable, tableRequested || table != nil,
                let structured = nativeTableTSV(in: rect, lineRects: screenLines(wordBoxes, in: rect)),
@@ -740,6 +742,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       agreesWithCapture(value, opticalText), selectionIsUnchanged(image, in: rect) {
                 nativeText = native
                 if textOrTable, let parsed = terminalTableTSV(value) { table = parsed; verifiedGrid = true }
+            }
+            // Web content (Safari, Mail, Chrome-family, Electron) has no one text element to read:
+            // read it row by row, in 0.3 s at most, and only after a quick first try.
+            if nativeText == nil, !verifiedGrid, kind == .text, table == nil, reflow == nil, terminal == nil,
+               lineTexts.count == anchors.count, ProcessInfo.processInfo.systemUptime - started < 0.6,
+               let owner = appUnder(rect) {
+                let read = webTextCapture(selection: rect, rows: zip(anchors, lineTexts).map { (box: $0.0, text: $0.1) },
+                                          pid: owner.pid, bundleID: owner.bundleID, launched: owner.launched,
+                                          allowSwitch: general.exactTextSwitches, memory: accessibilitySwitches, seconds: 0.3)
+                if let value = read.text, agreesWithCapture(value, opticalText), selectionIsUnchanged(image, in: rect) {
+                    let item = NSPasteboardItem()
+                    if item.setString(value, forType: .string) { nativeText = item }
+                }
             }
         }
         if textOrTable {
@@ -772,6 +787,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         return TextCapture(item: optical, exact: false, codeLike: code, monospaced: code)
     }
+
+    /// The app whose window is under a capture (not the front app: the selection can be over
+    /// another window). Window owners need no permission.
+    private func appUnder(_ rect: CGRect) -> (pid: pid_t, bundleID: String?, launched: Date?)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let window = windowUnder(rect, windows: list, excluding: ProcessInfo.processInfo.processIdentifier) else { return nil }
+        let app = NSRunningApplication(processIdentifier: window.pid)
+        return (window.pid, app?.bundleIdentifier, app?.launchDate)
+    }
+
+    /// Electron apps whose accessibility switch Pluck turned on, per launch.
+    private let accessibilitySwitches = AccessibilitySwitchMemory()
 
     /// The terminal window a capture was taken in (Terminal, iTerm2, Ghostty…), as `recognizeCapture`
     /// wants it, or nil when the window under it isn't a terminal's. Window bounds need no permission.

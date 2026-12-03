@@ -285,6 +285,7 @@ final class GeneralSettings {
         static let showPluckedPopup = "showPluckedPopup"
         static let playSound = "playSound"
         static let fixTerminalCopies = "fixTerminalCopies"
+        static let exactTextSwitches = "exactTextSwitches"
     }
 
     static let standard = GeneralSettings()
@@ -304,6 +305,13 @@ final class GeneralSettings {
     var fixTerminalCopies: Bool {
         get { defaults.object(forKey: Key.fixTerminalCopies) == nil ? true : defaults.bool(forKey: Key.fixTerminalCopies) }
         set { defaults.set(newValue, forKey: Key.fixTerminalCopies) }
+    }
+
+    /// Slack, Discord and Notion get their accessibility switched on (once per launch, the first
+    /// time ⌥C is used over them) so Pluck can read their own text. On unless turned off.
+    var exactTextSwitches: Bool {
+        get { defaults.object(forKey: Key.exactTextSwitches) == nil ? true : defaults.bool(forKey: Key.exactTextSwitches) }
+        set { defaults.set(newValue, forKey: Key.exactTextSwitches) }
     }
 
     /// A soft sound on a successful capture. Off unless turned on.

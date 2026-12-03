@@ -1076,7 +1076,8 @@ private func keepingFullRows(_ literal: [OCRLine], corrected: [OCRLine]) -> [OCR
 /// program (Claude Code) or the terminal wrapped at the window's width are then joined back.
 /// `reportReflow`: where the text sits in the window, only when its rows were joined back.
 func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow? = nil, reportWords: ([CGRect]) -> Void = { _ in },
-                      reportLines: ([CGRect]) -> Void = { _ in }, reportReflow: (TerminalColumns) -> Void = { _ in }) throws -> NSPasteboardItem {
+                      reportLines: ([CGRect]) -> Void = { _ in }, reportLineTexts: ([String]) -> Void = { _ in },
+                      reportReflow: (TerminalColumns) -> Void = { _ in }) throws -> NSPasteboardItem {
     var lines = try recognizedLines(in: image)
     let original = lines
     let monospaced = !asTable && isMonospaced(lines)
@@ -1090,6 +1091,8 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow?
     }
     reportWords(lines.flatMap { $0.words.map(\.box) })
     reportLines(lines.map(\.box))
+    // What OCR read on each of those rows, for checking an app's own text row by row.
+    reportLineTexts(lines.map { $0.words.map(\.text).joined(separator: " ") })
     if monospaced {
         // Code and terminal text: keep spacing; only a boxed grid becomes a table.
         let text = preformattedContent(lines)

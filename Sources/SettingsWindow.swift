@@ -108,6 +108,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.showPopup = general.showPluckedPopup
         model.playSound = general.playSound
         model.fixTerminalCopies = general.fixTerminalCopies
+        model.exactTextSwitches = general.exactTextSwitches
         model.keys = shortcuts.all.mapValues(\.display)
         model.saving = !history.historyPaused
         model.keepDays = history.keepDays
@@ -167,6 +168,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.onFixTerminalCopies = { [weak self] in
             guard let self else { return }
             self.general.fixTerminalCopies.toggle()
+            self.refresh()
+        }
+        model.onExactTextSwitches = { [weak self] in
+            guard let self else { return }
+            self.general.exactTextSwitches.toggle()
             self.refresh()
         }
         model.onRecord = { [weak self] action in self?.record(action) }

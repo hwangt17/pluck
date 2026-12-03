@@ -103,8 +103,27 @@ func sourceJoin(_ a: SourceLine, _ b: SourceLine, gap: String?) -> String {
     let between = a.trailing + gap + b.leading
     guard between.count <= 200, between.allSatisfy(\.isWhitespace) else { return "\n" }
     let newlines = between.filter(\.isNewline).count
-    if newlines > 0 { return String(repeating: "\n", count: min(newlines, 2)) }
+    if newlines > 0 {
+        let after = between.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last.map(String.init) ?? ""
+        return String(repeating: "\n", count: min(newlines, 2)) + sourceIndent(after)
+    }
     return between.isEmpty ? "" : " "
+}
+
+/// A line's indentation as the app has it (code in a <pre>): two or more spaces, or tabs. A
+/// single space at a line's start is layout, not indentation.
+func sourceIndent(_ whitespace: String) -> String {
+    guard whitespace.allSatisfy({ $0 == " " || $0 == "\t" }), whitespace.count >= 2 || whitespace.contains("\t") else { return "" }
+    return whitespace
+}
+
+/// Takes the indentation every line shares off all of them (the selection's left edge is where
+/// the copy starts).
+func removingCommonIndent(_ text: String) -> String {
+    let rows = text.components(separatedBy: "\n")
+    let indents = rows.filter { !$0.allSatisfy(\.isWhitespace) }.map { $0.prefix { $0 == " " || $0 == "\t" }.count }
+    guard let common = indents.min(), common > 0 else { return text }
+    return rows.map { String($0.dropFirst(min(common, $0.prefix { $0 == " " || $0 == "\t" }.count))) }.joined(separator: "\n")
 }
 
 /// Text for the per-line gate: whitespace runs as one space, quote and dash variants as one,
@@ -195,7 +214,7 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
         guard !groups.contains(where: { isSameSourceLine($0.line, line) }) else { return RegionRead(verdict: .unsupported) }
         groups.append((line, [row.text]))
     }
-    var text = ""
+    var text = groups.first.map { sourceIndent($0.line.leading) } ?? ""
     for (index, group) in groups.enumerated() {
         if index > 0 {
             let previous = groups[index - 1].line
@@ -207,6 +226,7 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
         }
         text += group.line.text
     }
+    text = removingCommonIndent(text)
     for group in groups where !sourceLineAgrees(group.line.text, group.optical.joined(separator: " ")) {
         return RegionRead(candidate: text, verdict: .disagreed)
     }

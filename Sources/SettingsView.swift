@@ -20,6 +20,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var showPopup = true
     @Published var playSound = false
     @Published var fixTerminalCopies = true
+    @Published var exactTextSwitches = true
 
     // Shortcuts
     @Published var keys: [ShortcutAction: String] = [:]
@@ -53,6 +54,7 @@ final class SettingsViewModel: ObservableObject {
     var onShowPopup: () -> Void = {}
     var onPlaySound: () -> Void = {}
     var onFixTerminalCopies: () -> Void = {}
+    var onExactTextSwitches: () -> Void = {}
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
@@ -158,6 +160,9 @@ struct SettingsView: View {
             CardList {
                 SettingRow(title: "Fix copies from the terminal", subtitle: "Terminal, iTerm, Ghostty, Warp, kitty and more") {
                     PluckToggle(isOn: model.fixTerminalCopies, action: model.onFixTerminalCopies)
+                }
+                SettingRow(title: "Exact text from Slack, Discord and Notion", subtitle: "Turns on their accessibility support; they can run a little slower") {
+                    PluckToggle(isOn: model.exactTextSwitches, action: model.onExactTextSwitches)
                 }
             }
             Footnote(text: terminalFixFootnote)
