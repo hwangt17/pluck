@@ -268,6 +268,31 @@ private final class TIFFPromise: NSObject, NSPasteboardItemDataProvider {
             check(store.entries.filter { $0.kind == .image }.count == 1, "same PNG is one row")
         }
 
+        try test("files with the same name stay separate; same file dedupes") { f in
+            let store = f.makeStore()
+            for path in ["/tmp/a/README.md", "/tmp/b/README.md", "/tmp/a/README.md"] {
+                f.copy { item in
+                    item.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
+                    item.setString("README.md", forType: .string)
+                }
+                store.captureNow()
+            }
+            check(store.entries.count == 2 && store.entries.allSatisfy { $0.kind == .files }, "two file rows: \(store.entries.map(\.kind))")
+            check(store.entries.first?.preview == "README.md", "row shows the file name")
+        }
+
+        try test("debounced save reaches disk without flush") { f in
+            let store = f.makeStore()
+            store.saveDelay = 0.05
+            f.copyText("debounced")
+            store.captureNow()
+            check(!FileManager.default.fileExists(atPath: f.directory.appendingPathComponent(ClipStore.indexName).path),
+                  "not written synchronously on capture")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            let other = ClipStore(board: f.board, directory: f.directory, settings: f.settings)
+            check(other.entries.map(\.preview) == ["debounced"], "saved by the timer: \(other.entries.map(\.preview))")
+        }
+
         try test("ignored apps, concealed markers and Universal Clipboard are skipped") { f in
             let store = f.makeStore()
             f.frontmost = "com.apple.Passwords"

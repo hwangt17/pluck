@@ -283,14 +283,15 @@ final class ClipStore {
         let kind: ClipKind
         let key: String
         var title: String?
-        if !strings.isEmpty {
+        if !files.isEmpty {
+            // Finder also puts the file name in the plain string; two files with one name are still two copies.
+            kind = .files
+            key = "f:" + digest(files.map { Data($0.utf8) })
+            title = strings.isEmpty ? files.map { URL(string: $0)?.path ?? $0 }.joined(separator: "\n") : strings.joined(separator: "\n")
+        } else if !strings.isEmpty {
             kind = .text
             key = "t:" + digest(strings.map { Data($0.utf8) })
             title = strings.joined(separator: "\n")
-        } else if !files.isEmpty {
-            kind = .files
-            key = "f:" + digest(files.map { Data($0.utf8) })
-            title = files.map { URL(string: $0)?.path ?? $0 }.joined(separator: "\n")
         } else if !images.isEmpty {
             kind = .image
             key = "i:" + digest(images)
