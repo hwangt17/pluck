@@ -73,6 +73,9 @@ final class FakeSource: RegionTextSource {
             let expected = "First heading here" + (gap.isEmpty ? "" : join) + "Second line of body text"
             precondition(result.text == expected, "gap \(gap.debugDescription): \(result)")
         }
+        // WebKit keeps a paragraph's end in the line itself ("until evening.\n\n"), with an empty gap.
+        let ends = FakeSource([line("until evening.", row: 0, trailing: "\n\n"), line("Next paragraph starts", row: 1)])
+        precondition(read(ends, [row("until evening.", 0), row("Next paragraph starts", 1)]).text == "until evening.\n\nNext paragraph starts")
         // A word the page wrapped mid-way (a URL) joins with nothing.
         let url = FakeSource([line("https://example.com/a/very/long/", row: 0), line("path/to/the/page", row: 1)])
         precondition(read(url, [row("https://example.com/a/very/long/", 0), row("path/to/the/page", 1)]).text

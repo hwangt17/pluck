@@ -296,8 +296,21 @@ final class WebAreaTextSource: RegionTextSource {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, budget.callTimeout)
         var hit: AXUIElement?
-        guard !budget.expired, AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
-              var current = hit else { return nil }
+        guard !budget.expired else { return nil }
+        if AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) != .success {
+            // Some windows don't answer hit tests on the app; what's on screen at the point does.
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system, budget.callTimeout)
+            hit = nil
+            guard !budget.expired, AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        }
+        guard let hit else { return nil }
+        return locate(from: hit, budget: budget)
+    }
+
+    /// The web area holding `element` (itself or an ancestor), or nil.
+    static func locate(from element: AXUIElement, budget: ReadBudget) -> WebAreaTextSource? {
+        var current = element
         for _ in 0..<40 {
             guard !budget.expired else { return nil }
             AXUIElementSetMessagingTimeout(current, budget.callTimeout)
@@ -345,13 +358,11 @@ final class WebAreaTextSource: RegionTextSource {
         return rect
     }
 
-    private func step(_ marker: AXTextMarker, _ attribute: String, times: Int) -> AXTextMarker? {
-        var current = marker
-        for _ in 0..<times {
-            guard let next = self.marker(parameter(attribute, current)) else { return nil }
-            current = next
-        }
-        return current
+    /// The marker `offset` UTF-16 units after `marker`, by the area's character index. (Stepping
+    /// marker by marker follows visual positions, which skip a letter at a soft wrap.)
+    private func marker(_ marker: AXTextMarker, offset: Int) -> AXTextMarker? {
+        guard let index = parameter(kAXIndexForTextMarkerParameterizedAttribute as String, marker) as? NSNumber, index.intValue >= 0 else { return nil }
+        return self.marker(parameter(kAXTextMarkerForIndexParameterizedAttribute as String, NSNumber(value: index.intValue + offset)))
     }
 
     func line(at point: CGPoint) -> SourceLine? {
@@ -370,9 +381,10 @@ final class WebAreaTextSource: RegionTextSource {
         if leading.isEmpty && trailing.isEmpty {
             box = bounds(line)
         } else {
-            // Bounds of the characters alone: trailing spaces would reach past a tight selection.
-            guard let first = step(start, kAXNextTextMarkerForTextMarkerParameterizedAttribute as String, times: leading.count),
-                  let last = step(end, kAXPreviousTextMarkerForTextMarkerParameterizedAttribute as String, times: trailing.count),
+            // Bounds of the characters alone: trailing spaces would reach past a tight selection. The
+            // range must read back as exactly those characters, or the line isn't used.
+            let head = (leading as NSString).length, body = (text as NSString).length
+            guard let first = marker(start, offset: head), let last = marker(start, offset: head + body),
                   let trimmed = range(parameter(kAXTextMarkerRangeForUnorderedTextMarkersParameterizedAttribute as String,
                                                 [first, last] as CFArray)),
                   string(trimmed) == text else { return nil }
