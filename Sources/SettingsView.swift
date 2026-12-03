@@ -164,16 +164,20 @@ struct SettingsView: View {
                 SettingRow(title: "Fix copies from the terminal", subtitle: "Terminal, iTerm, Ghostty, Warp, kitty and more") {
                     PluckToggle(isOn: model.fixTerminalCopies, action: model.onFixTerminalCopies)
                 }
-                SettingRow(title: "Exact text from Slack, Discord and Notion", subtitle: "Turns on their accessibility support; they can run a little slower") {
-                    PluckToggle(isOn: model.exactTextSwitches, action: model.onExactTextSwitches)
-                }
             }
             Footnote(text: terminalFixFootnote)
             GroupTitle(text: "Accuracy")
             CardList {
+                SettingRow(title: "Exact text from Slack, Discord and Notion", subtitle: "Turns on their accessibility support; they can run a little slower") {
+                    PluckToggle(isOn: model.exactTextSwitches, action: model.onExactTextSwitches)
+                }
                 SettingRow(title: "Keep an accuracy log (local only)", subtitle: "Each ⌥C’s capture and both readings") {
-                    if model.keepAccuracyLog { SmallButton(title: "Show accuracy log", ghost: true, action: model.onShowAccuracyLog) }
                     PluckToggle(isOn: model.keepAccuracyLog, action: model.onKeepAccuracyLog)
+                }
+                if model.keepAccuracyLog {
+                    SettingRow(title: "Accuracy log", subtitle: "In Application Support → Pluck") {
+                        SmallButton(title: "Show accuracy log", ghost: true, action: model.onShowAccuracyLog)
+                    }
                 }
             }
             Footnote(text: accuracyLogFootnote)
