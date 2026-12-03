@@ -113,8 +113,9 @@ import Carbon
         center.fix(.screenRecording)
         precondition(asked == [.screenRecording] && opened.isEmpty, "first time: macOS's own prompt only")
         center.fix(.screenRecording)
-        precondition(asked == [.screenRecording] && opened == [Permission.screenRecording.settingsURL!], "after that: the Privacy pane")
-        precondition(!center.askSystem(.screenRecording), "macOS is asked once")
+        precondition(asked == [.screenRecording, .screenRecording] && opened == [Permission.screenRecording.settingsURL!],
+                     "after that: ask again (no second prompt, but it lists Pluck in Privacy) and open the Privacy pane")
+        precondition(!center.askSystem(.screenRecording), "the automatic prompt happens once")
 
         granted.insert(.screenRecording)
         precondition(center.status(.screenRecording) == .allowed)
