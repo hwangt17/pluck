@@ -134,8 +134,7 @@ final class ClipStore {
         self.now = now
         self.frontmostBundleID = frontmostBundleID
         change = board.changeCount
-        let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ScreenCopy", isDirectory: true)
+        let base = directory ?? AppFolders.history
         self.directory = base
         blobDirectory = base.appendingPathComponent(Self.blobFolderName, isDirectory: true)
         indexURL = base.appendingPathComponent(Self.indexName)

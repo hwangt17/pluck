@@ -19,7 +19,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/Pluck.icns"
 swiftc -swift-version 5 -O -target "$target" -parse-as-library Sources/*.swift -o "$bundle/Contents/MacOS/Pluck"
-swiftc -swift-version 5 -O -target "$target" Tools/main.swift -o "$bundle/Contents/MacOS/screencopy-text"
+swiftc -swift-version 5 -O -target "$target" Tools/main.swift -o "$bundle/Contents/MacOS/pluck-text"
 cp Info.plist "$bundle/Contents/Info.plist"
 
 identity="Pluck Local Signing"
@@ -30,7 +30,7 @@ else
     print -u2 -- "warning: ad-hoc signing; Screen Recording and Accessibility grants reset on every build (run scripts/make_signing_cert.sh)"
 fi
 # Sign the helper first so it carries the same identity, then the bundle around it.
-codesign --force --timestamp=none --sign "$sign" --identifier local.pluck.app.screencopy-text "$bundle/Contents/MacOS/screencopy-text"
+codesign --force --timestamp=none --sign "$sign" --identifier local.pluck.app.pluck-text "$bundle/Contents/MacOS/pluck-text"
 codesign --force --timestamp=none --sign "$sign" "$bundle"
 codesign --verify --strict "$bundle"
 print -- "Built $bundle (signed: $sign)"

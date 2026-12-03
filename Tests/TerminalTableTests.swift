@@ -1,6 +1,6 @@
 import AppKit
 
-// Run: swiftc -swift-version 5 Sources/Recognition.swift Sources/TerminalTable.swift Tests/TerminalTableTests.swift -o /tmp/screencopy-terminal-table-tests && /tmp/screencopy-terminal-table-tests
+// Run: swiftc -swift-version 5 Sources/Recognition.swift Sources/TerminalTable.swift Tests/TerminalTableTests.swift -o /tmp/pluck-terminal-table-tests && /tmp/pluck-terminal-table-tests
 @main struct TerminalTableTests {
     static func image(_ text: String) -> CGImage {
         let image = NSImage(size: NSSize(width: 800, height: 300))

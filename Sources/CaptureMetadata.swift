@@ -116,7 +116,7 @@ func agreesWithCapture(_ original: String, _ optical: String) -> Bool {
 // while the same pixels are still visible at the original coordinates.
 func selectionIsUnchanged(_ original: CGImage, in rect: CGRect) -> Bool {
     guard rect == rect.integral, original.width <= 8_000_000 / max(1, original.height) else { return false }
-    let target = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenCopy-check-\(UUID().uuidString).png")
+    let target = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-check-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(at: target) }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")

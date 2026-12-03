@@ -179,7 +179,7 @@ struct RecognitionTests {
             let listing = ["-rw-r--r--  1 devops  staff   1560 Dec  3 11:44 MarkdownTable.swift",
                            "-rw-r--r--  1 devops  staff   9971 Dec  3 12:12 NativeTable.swift",
                            "drwxr-xr-x  3 devops  staff     96 Dec  3 10:46 Tools"]
-            for lines in [listing, ["Name:      Pluck", "Version:   0.1", "Bundle:    local.screencopy.app"]] {
+            for lines in [listing, ["Name:      Pluck", "Version:   0.1", "Bundle:    local.pluck.app"]] {
                 let item = try recognizeCapture(render(lines, scale: scale), asTable: false)
                 check(item.string(forType: .init("public.tab-separated-values-text")) == nil && !text(item).contains("\t"),
                       "aligned text auto-tabled at \(scale)x: \(text(item))")

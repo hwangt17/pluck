@@ -99,7 +99,7 @@ func render(_ input: String) throws -> (String, String) {
 }
 
 if CommandLine.arguments.count != 1 || isatty(STDIN_FILENO) != 0 {
-    print("Usage: command | screencopy-text\nCopies UTF-8 output with whitespace and ANSI styling.")
+    print("Usage: command | pluck-text\nCopies UTF-8 output with whitespace and ANSI styling.")
     exit(CommandLine.arguments.dropFirst() == ["--help"] ? 0 : 1)
 }
 let input = FileHandle.standardInput.readDataToEndOfFile()

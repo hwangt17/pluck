@@ -1,6 +1,6 @@
 import AppKit
 
-// Run: swiftc -swift-version 5 Sources/{Recognition,DocumentTable}.swift Tests/DocumentTableTests.swift -o /tmp/screencopy-document-table-tests && /tmp/screencopy-document-table-tests
+// Run: swiftc -swift-version 5 Sources/{Recognition,DocumentTable}.swift Tests/DocumentTableTests.swift -o /tmp/pluck-document-table-tests && /tmp/pluck-document-table-tests
 @main struct DocumentTableTests {
     static func image(outside: Bool = false, ruled: Bool = true) -> CGImage {
         let image = NSImage(size: NSSize(width: 1400, height: 600)); image.lockFocus()

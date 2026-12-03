@@ -2,7 +2,7 @@ import AppKit
 
 let tabularType = NSPasteboard.PasteboardType("public.tab-separated-values-text")
 
-// ScreenCopy's OCR represents each cell as a single line of TSV.
+// Pluck's OCR represents each cell as a single line of TSV.
 func markdownTable(from tsv: String) -> String? {
     var rows = tsv.replacingOccurrences(of: "\r\n", with: "\n")
         .replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")

@@ -45,9 +45,35 @@ private final class HistoryPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     static func main() {
         let application = NSApplication.shared
+        prepareDataFromOldName()
+        // Constructed only after the move above: its ClipStore creates the Pluck folder.
         let delegate = AppDelegate()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+
+    /// Moves history and settings from the ScreenCopy name (local.screencopy.app) once. A build
+    /// with the old bundle id would keep writing to the old folder while it's copied, so ask it
+    /// to quit first; if it won't, keep everything where it is and tell the user.
+    private static func prepareDataFromOldName() {
+        let legacy = NSRunningApplication.runningApplications(withBundleIdentifier: AppFolders.legacyBundleID)
+        if !legacy.isEmpty {
+            legacy.forEach { $0.terminate() }
+            let deadline = Date().addingTimeInterval(5)
+            while legacy.contains(where: { !$0.isTerminated }), Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            }
+            if legacy.contains(where: { !$0.isTerminated }) {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "Quit the older Pluck first"
+                alert.informativeText = "An older copy of Pluck is still running. Quit it from its menu bar icon, then open Pluck again so your clipboard history moves over."
+                alert.runModal()
+                exit(0)
+            }
+        }
+        migrateLegacyHistoryFolder(in: AppFolders.applicationSupport)
+        migrateLegacyDefaults(from: UserDefaults.standard.persistentDomain(forName: AppFolders.legacyBundleID), to: .standard)
     }
 
     private let settings = HistorySettings.standard
