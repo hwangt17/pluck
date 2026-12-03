@@ -21,6 +21,8 @@ iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/Pluck.icns"
 swiftc -swift-version 5 -O -target "$target" -parse-as-library Sources/*.swift -o "$bundle/Contents/MacOS/Pluck"
 swiftc -swift-version 5 -O -target "$target" Tools/main.swift -o "$bundle/Contents/MacOS/pluck-text"
 cp Info.plist "$bundle/Contents/Info.plist"
+# The hen artwork the panel and pop-ups show (head-*.png, hen-*.png).
+cp Resources/Brand/*.png "$bundle/Contents/Resources/"
 
 identity="Pluck Local Signing"
 if security find-certificate -c "$identity" >/dev/null 2>&1; then
