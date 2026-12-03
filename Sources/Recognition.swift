@@ -1019,20 +1019,22 @@ private func typicalRowHeight(_ lines: [OCRLine]) -> CGFloat? {
 
 /// The uncorrected reading of a mark, replaced by the corrected reading of the same word where the
 /// corrected one was right every time on the test corpus (and the uncorrected one never): `|` for a
-/// bracket or backslash (`argv|1:]`, `Application| Support`), `S` for `&` beside another `&` or for
-/// a lone `$` prompt, and an arrow without its head (`==` for `==>`). Nil when no such mark differs.
+/// `[` the word closes or a word-final `\` (`argv|1:]`, `Application| Support`), `S` for `&` beside
+/// another `&` or for a lone `$` prompt, and Homebrew's arrow without its head (`==` for `==>`).
+/// Nil when anything else differs.
 func correctedMarks(_ literal: String, _ corrected: String) -> String? {
     let a = Array(literal), b = Array(corrected)
     if a.count == b.count, a != b {
         for index in a.indices where a[index] != b[index] {
-            let bracket = a[index] == "|" && "[]\\(){}".contains(b[index])
+            // An opening bracket the word closes later, or a backslash that escapes the space after the word.
+            let bracket = a[index] == "|" && (b[index] == "[" && b[(index + 1)...].contains("]") || b[index] == "\\" && index == b.count - 1)
             let ampersand = a[index] == "S" && b[index] == "&" && [index - 1, index + 1].contains { b.indices.contains($0) && b[$0] == "&" }
             let prompt = a == ["S"] && b == ["$"]
             guard bracket || ampersand || prompt else { return nil }
         }
         return corrected
     }
-    if b.count == a.count + 1, b.last == ">", !a.isEmpty, a.allSatisfy({ $0 == "=" || $0 == "-" }), Array(b.dropLast()) == a { return corrected }
+    if literal == "==", corrected == "==>" { return corrected }
     return nil
 }
 

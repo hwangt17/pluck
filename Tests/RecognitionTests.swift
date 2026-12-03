@@ -281,7 +281,8 @@ struct RecognitionTests {
             check(correctedMarks(literal, corrected) == expected, "\(literal) / \(corrected)")
         }
         for (literal, corrected) in [("--flag=value", "-flag=value"), ("-l", "-1"), ("|", "1"), ("a||b", "a|lb"), ("Settings", "$ettings"),
-                                     ("SS", "&S"), ("==>", "="), ("0", "e"), ("swiftc", "swifto"), ("drwxr-xr-x", "drwxI-xI-x"), ("x|y", "x[z")] {
+                                     ("SS", "&S"), ("==>", "="), ("0", "e"), ("swiftc", "swifto"), ("drwxr-xr-x", "drwxI-xI-x"), ("x|y", "x[z"),
+                                     ("a|b", "a[b"), ("a|b", "a(b"), ("a|b", "a\\b"), ("--", "-->"), ("-", "->"), ("=", "=>")] {
             check(correctedMarks(literal, corrected) == nil, "\(literal) / \(corrected) changed")
         }
         print("Recognition tests passed")
