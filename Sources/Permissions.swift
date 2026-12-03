@@ -134,6 +134,10 @@ final class PermissionCenter {
     /// A Fix it / Turn on button: macOS's prompt the first time, the Privacy pane after that.
     func fix(_ permission: Permission) {
         if askSystem(permission) { return }
+        // Ask macOS again anyway: it shows no second prompt, but it is what puts Pluck into the
+        // Privacy list. A new signature (or a moved app) has no entry until the app asks, and a
+        // copied "asked" flag would otherwise leave the user with nothing to switch on.
+        request(permission)
         openSettings(permission)
     }
 
