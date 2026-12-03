@@ -183,7 +183,7 @@ enum ScreenRenderer {
         model.tab = tab
         model.openAtLogin = true
         model.showPopup = true
-        model.playSound = false
+        model.playSound = true
         model.fixTerminalCopies = true
         model.keepAccuracyLog = true // shows the Show accuracy log row
         model.keys = sampleKeys().compactMapValues { $0 }

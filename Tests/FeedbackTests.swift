@@ -31,12 +31,13 @@ import AppKit
         precondition(HUDCard.card(for: .table(rows: 2, columns: 2, markdown: false)).mood == .happy, "tables get the happy hen too")
         let readingPop = HUDCard.card(for: .reading(table: false))
         precondition(readingPop.compact && readingPop.mood == .normal)
+        precondition(exact.shout == "Pluck!" && readingPop.shout == "Hmm…")
         for problem in [PluckReport.noText, .noScreenAccess, .needsAccessibility, .failed("x"), .exactUnavailable(reason: "x"), .copied(accessibilityOff: true)] {
             precondition(!HUDCard.card(for: problem).compact, "problems keep the card: they need words")
         }
         precondition(HUDCard.card(for: .noText).duration == 1.5)
         precondition(HUDCard.card(for: .formatFixed(changes: ["x"])).compact, "a format fix is the hen with Undo")
-        precondition(HUDWindowContent.room(for: exact) == 12 && HUDWindowContent.room(for: HUDCard.card(for: .noText)) == 28)
+        precondition(HUDWindowContent.room(for: exact) == 16 && HUDWindowContent.room(for: HUDCard.card(for: .noText)) == 28)
 
         let prose = HUDCard.card(for: .text(lines: 1, exact: false, codeLike: false, app: "Preview"))
         precondition(prose.eyebrow == "Plucked" && prose.number == "1 line" && prose.button == nil)
@@ -201,10 +202,10 @@ import AppKit
         defer { defaults.removePersistentDomain(forName: suite) }
         let general = GeneralSettings(defaults: defaults)
         precondition(general.showPluckedPopup, "the pop-up is on by default")
-        precondition(!general.playSound, "the sound is off by default")
+        precondition(general.playSound, "the sound is on by default")
         general.showPluckedPopup = false
-        general.playSound = true
+        general.playSound = false
         let reread = GeneralSettings(defaults: defaults)
-        precondition(!reread.showPluckedPopup && reread.playSound)
+        precondition(!reread.showPluckedPopup && !reread.playSound)
     }
 }
