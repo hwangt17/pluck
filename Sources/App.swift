@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.hiddenMainMenu()
         setupTerminalFix()
+        tidyAccuracyLog()
         if !historyPaused { store.start() }
         setupMenu()
         setupFeedback()
@@ -501,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if kind != .fullScreen { glyph.update { $0.beginSelecting() } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let outcome = self.performCapture(kind, region: region, app: app, logging: logging) { stage in
+            let outcome = self.performCapture(kind, region: region, app: app, logging: logging, front: front) { stage in
                 DispatchQueue.main.async { self.captureStageChanged(stage) }
             }
             DispatchQueue.main.async { self.finishCapture(outcome) }
@@ -554,12 +555,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private struct PendingLog {
         let record: AccuracyRecord
         let png: Data?
+        /// Every app with a window in the selection, and the front app.
+        let apps: [String]
     }
 
     /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does. `stage` reports
     /// progress (from this thread). `logging`: keep what the accuracy log needs (⌥C with the log on).
     private func performCapture(_ kind: CaptureKind, region: CGRect?, app: String?, logging: Bool = false,
-                                stage: (CaptureStage) -> Void) -> CaptureOutcome {
+                                front: NSRunningApplication? = nil, stage: (CaptureStage) -> Void) -> CaptureOutcome {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: url) }
         do {
@@ -597,7 +600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
             var trace = ReadTrace()
-            let result = try textItem(from: image, at: url, kind: kind, trace: &trace) { stage(.table) }
+            let result = try textItem(from: image, at: url, kind: kind, frontPID: front?.processIdentifier, trace: &trace) { stage(.table) }
             let text = result.item.string(forType: .string) ?? ""
             let report: PluckReport
             var info: CaptureInfo
@@ -612,12 +615,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    lines: lineCount(text))
             }
             var log: PendingLog?
-            if logging {
-                let rect = captureRectangle(at: url)
-                let record = AccuracyRecord(date: Date(), bundleID: rect.flatMap { appUnder($0)?.bundleID }, trace: trace,
+            // Logged only when the app under the selection is known, and with every app that has a
+            // window in it (any layer), so "Never save from" can be checked against all of them.
+            if logging, let rect = captureRectangle(at: url), let bundleID = appUnder(rect)?.bundleID,
+               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+                let owners = windowOwners(intersecting: rect, windows: list, excluding: ProcessInfo.processInfo.processIdentifier)
+                let ids = owners.map { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+                var record = AccuracyRecord(date: Date(), bundleID: bundleID, trace: trace,
                                             totalSeconds: ProcessInfo.processInfo.systemUptime - readStart,
                                             pixelWidth: image.width, pixelHeight: image.height, selection: rect)
-                log = PendingLog(record: record, png: try? Data(contentsOf: url))
+                let apps = Array(Set(ids.compactMap { $0 } + [bundleID] + [front?.bundleIdentifier].compactMap { $0 })).sorted()
+                record.apps = apps
+                log = PendingLog(record: record, png: try? Data(contentsOf: url), apps: apps)
             }
             return .copied(result.item, report: report, text: text, info: info, log: log)
         } catch let error as ExactCopyFailure {
@@ -663,12 +672,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         glyph.update { $0.finish(success: success, at: Date()) }
     }
 
-    private let accuracyLogQueue = DispatchQueue(label: "local.pluck.accuracy-log", qos: .utility)
+    private var accuracyLogQueue: DispatchQueue { AccuracyLog.queue }
+
+    /// At launch: a log that's on is pruned to its limits; one that's off has nothing left in it.
+    private func tidyAccuracyLog() {
+        let on = general.keepAccuracyLog, days = general.accuracyLogDays, megabytes = general.accuracyLogMB
+        accuracyLogQueue.async {
+            if on { AccuracyLog().prune(maxDays: days, maxMB: megabytes) } else { AccuracyLog().deleteAll() }
+        }
+    }
 
     /// Writes a capture to the accuracy log, off the main thread. Apps in "Never save from" (password
     /// managers) are never logged: the log keeps pictures.
     private func keepInAccuracyLog(_ log: PendingLog) {
-        guard general.keepAccuracyLog, !settings.ignoredBundleIDs.contains(log.record.bundleID ?? "") else { return }
+        let ignored = Set(settings.ignoredBundleIDs)
+        guard general.keepAccuracyLog, log.record.bundleID != nil, ignored.isDisjoint(with: log.apps) else { return }
         let days = general.accuracyLogDays, megabytes = general.accuracyLogMB
         accuracyLogQueue.async {
             do {
@@ -713,7 +731,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// `onTable` runs (on this thread) when Pluck starts reading a table's cells.
     /// `trace` records how the text was read, for the accuracy log.
-    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind, trace: inout ReadTrace,
+    /// `frontPID`: the app in front when the capture started (an app's accessibility switch is
+    /// only turned on when it's in front and its own window is under the selection).
+    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind, frontPID: pid_t?, trace: inout ReadTrace,
                           onTable: () -> Void) throws -> TextCapture {
         var lineBoxes: [CGRect] = []
         var lineTexts: [String] = []
@@ -801,14 +821,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if textOrTable, let parsed = terminalTableTSV(value) { table = parsed; verifiedGrid = true }
                 }
             }
-            // Web content (Safari, Mail, Chrome-family, Electron) has no one text element to read:
-            // read it row by row, in 0.3 s at most, and only after a quick first try.
+            // Web content (Safari, Mail; Chromium and Electron only when their accessibility is on)
+            // has no one text element to read: read it row by row, in 0.3 s at most, and only
+            // after a quick first try.
             if nativeText == nil, !verifiedGrid, kind == .text, table == nil, reflow == nil, terminal == nil,
                lineTexts.count == anchors.count, ProcessInfo.processInfo.systemUptime - started < 0.6,
                let owner = appUnder(rect) {
                 let read = webTextCapture(selection: rect, rows: zip(anchors, lineTexts).map { (box: $0.0, text: $0.1) },
-                                          pid: owner.pid, bundleID: owner.bundleID, launched: owner.launched,
-                                          allowSwitch: general.exactTextSwitches, memory: accessibilitySwitches, seconds: 0.3)
+                                          pid: owner.pid, seconds: 0.3)
+                // Slack, Discord, Notion: switch on their accessibility for next time, off this path,
+                // only when the app is in front and nothing else's window covers the selection.
+                if general.exactTextSwitches, AccessibilitySwitch.attribute(for: owner.bundleID) != nil, owner.pid == frontPID,
+                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]],
+                   topWindowOwner(at: CGPoint(x: rect.midX, y: rect.midY), windows: list,
+                                  excluding: ProcessInfo.processInfo.processIdentifier) == owner.pid {
+                    let memory = accessibilitySwitches
+                    DispatchQueue.global(qos: .utility).async {
+                        switchOnAccessibility(pid: owner.pid, bundleID: owner.bundleID, launched: owner.launched, memory: memory)
+                    }
+                }
                 if read.candidate != nil || trace.appText == nil {
                     trace.appText = read.candidate
                     trace.appSource = "web"

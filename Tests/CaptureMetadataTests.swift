@@ -83,6 +83,18 @@ enum CaptureMetadataTests {
         precondition(windowUnder(capture, windows: windows, excluding: 42).map { [$0.pid] == [7] && $0.bounds == terminalFrame } == true)
         precondition(windowUnder(CGRect(x: 1500, y: 900, width: 10, height: 10), windows: windows, excluding: 42)?.pid == 9)
         precondition(windowUnder(CGRect(x: 5000, y: 5000, width: 10, height: 10), windows: windows, excluding: 42) == nil)
+        // Every window a capture touches, at any layer: a floating panel (layer 3) counts.
+        func window(_ pid: Int32, _ frame: CGRect, layer: Int = 0, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowOwnerPID as String: NSNumber(value: pid), kCGWindowLayer as String: layer,
+             kCGWindowAlpha as String: NSNumber(value: alpha), kCGWindowBounds as String: frame.dictionaryRepresentation as NSDictionary]
+        }
+        let stack = [window(42, CGRect(x: 0, y: 0, width: 50, height: 50)), window(5, CGRect(x: 100, y: 100, width: 80, height: 40), layer: 3),
+                     window(6, CGRect(x: 0, y: 0, width: 400, height: 400), alpha: 0), window(7, CGRect(x: 0, y: 0, width: 800, height: 600)),
+                     window(7, CGRect(x: 10, y: 10, width: 20, height: 20)), window(8, CGRect(x: 900, y: 0, width: 50, height: 50))]
+        precondition(windowOwners(intersecting: CGRect(x: 20, y: 20, width: 200, height: 200), windows: stack, excluding: 42) == [5, 6, 7])
+        precondition(topWindowOwner(at: CGPoint(x: 120, y: 120), windows: stack, excluding: 42) == 5, "the floating panel is on top")
+        precondition(topWindowOwner(at: CGPoint(x: 300, y: 300), windows: stack, excluding: 42) == 7, "an invisible window doesn't count")
+        precondition(topWindowOwner(at: CGPoint(x: 5000, y: 5000), windows: stack, excluding: 42) == nil)
         // In the capture's normalized x: the window starts 20 pt before it and ends (less a 15 pt scroll bar) 365 pt after it.
         precondition(terminalWindowPlace(window: terminalFrame, capture: capture, rightChrome: 15)
                      == TerminalWindow(left: -20.0 / 800, right: (1300.0 - 15 - 120) / 800))

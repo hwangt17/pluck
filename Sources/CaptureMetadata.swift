@@ -193,6 +193,33 @@ func windowUnder(_ capture: CGRect, windows: [[String: Any]], excluding pid: pid
     return nil
 }
 
+/// Every on-screen window the capture touches, at any layer, front to back (CGWindowList order),
+/// by owner, except `pid`'s own. The accuracy log checks them all against "Never save from": a
+/// password manager's floating panel isn't at layer 0.
+func windowOwners(intersecting capture: CGRect, windows: [[String: Any]], excluding pid: pid_t) -> [pid_t] {
+    var owners: [pid_t] = []
+    for window in windows {
+        guard let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, owner != pid,
+              let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
+              bounds.intersects(capture), !owners.contains(owner) else { continue }
+        owners.append(owner)
+    }
+    return owners
+}
+
+/// The owner of the frontmost visible window at `point`, at any layer, except `pid`'s own: a
+/// floating window over an app hides that app here.
+func topWindowOwner(at point: CGPoint, windows: [[String: Any]], excluding pid: pid_t) -> pid_t? {
+    for window in windows {
+        guard let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, owner != pid,
+              ((window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+              let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
+              bounds.contains(point) else { continue }
+        return owner
+    }
+    return nil
+}
+
 /// A terminal window's content area relative to a capture inside it (both in global points), for
 /// `recognizeCapture`. `rightChrome`: space the window keeps at its right edge, such as a scroll bar.
 func terminalWindowPlace(window: CGRect, capture: CGRect, rightChrome: CGFloat = 0) -> TerminalWindow? {

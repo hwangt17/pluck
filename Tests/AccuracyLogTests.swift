@@ -12,6 +12,7 @@ import AppKit
         writing(temp.appendingPathComponent("write"))
         pruning(temp.appendingPathComponent("prune"))
         report(temp.appendingPathComponent("report"))
+        cleanup(temp.appendingPathComponent("cleanup"))
         settings()
         print("Accuracy log tests passed")
     }
@@ -130,6 +131,38 @@ import AppKit
         precondition(!AccuracyReport.handle(["Pluck"], output: { _ in preconditionFailure("no flag, no report") }))
     }
 
+    static func cleanup(_ root: URL) {
+        let log = AccuracyLog(root: root, now: { day(4) }, calendar: calendar)
+        var a = record(day(4, hour: 1), app: "com.example.notes", ocr: "x", appText: nil)
+        a.apps = ["com.example.notes"]
+        var b = record(day(4, hour: 2), app: "com.example.notes", ocr: "x", appText: nil)
+        b.apps = ["com.example.notes", "com.example.vault"] // a vault panel floated over the selection
+        try! log.record(a, png: Data(count: 10), maxDays: 0, maxMB: 0)
+        try! log.record(b, png: Data(count: 10), maxDays: 0, maxMB: 0)
+        // A stray PNG with no record can't be shown safe: removing an app takes it too.
+        try! Data(count: 10).write(to: root.appendingPathComponent("2026-12-04/235959-999-orphan.png"))
+        log.remove(bundleIDs: ["com.example.vault"])
+        precondition(log.records().map(\.date) == [day(4, hour: 1)] && files(root).count == 2, "\(files(root))")
+
+        // Symbolic links are never followed or counted: a linked day or file stays, and so does its target.
+        let outside = root.deletingLastPathComponent().appendingPathComponent("outside-" + UUID().uuidString)
+        try! FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let target = outside.appendingPathComponent("big.png")
+        try! Data(count: 3_000_000).write(to: target)
+        try! FileManager.default.createSymbolicLink(at: root.appendingPathComponent("2026-12-04/000000-000-link.png"), withDestinationURL: target)
+        try! FileManager.default.createSymbolicLink(at: root.appendingPathComponent("2026-12-03"), withDestinationURL: outside)
+        log.prune(maxDays: 0, maxMB: 1)
+        precondition(log.records().count == 1, "a 3 MB link doesn't push real captures out")
+        log.deleteAll()
+        precondition(FileManager.default.fileExists(atPath: target.path), "a link's target is never deleted")
+        precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("2026-12-04").path))
+        precondition(FileManager.default.fileExists(atPath: root.path), "the linked day stays, so the folder does")
+        try! FileManager.default.removeItem(at: root.appendingPathComponent("2026-12-03"))
+        log.deleteAll()
+        precondition(!FileManager.default.fileExists(atPath: root.path), "turning the log off leaves nothing")
+        try? FileManager.default.removeItem(at: outside)
+    }
+
     static func settings() {
         let suite = "AccuracyLogTests-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -142,6 +175,6 @@ import AppKit
         general.exactTextSwitches = false
         general.accuracyLogDays = 3
         precondition(general.keepAccuracyLog && !general.exactTextSwitches && general.accuracyLogDays == 3)
-        precondition(accuracyLogFootnote.contains("Nothing leaves this Mac"))
+        precondition(accuracyLogFootnote.contains("Nothing leaves this Mac") && accuracyLogFootnote.contains("Turning it off deletes it"))
     }
 }

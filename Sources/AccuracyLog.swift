@@ -38,6 +38,8 @@ struct AccuracyRecord: Codable, Equatable {
     var selection: [Double]?
     /// The capture's file name in the same folder.
     var image: String?
+    /// Every app with a window in the selection (for removing them if they're later ignored).
+    var apps: [String]?
 
     init(date: Date, bundleID: String?, trace: ReadTrace, totalSeconds: Double, pixelWidth: Int, pixelHeight: Int,
          selection: CGRect?) {
@@ -59,6 +61,8 @@ struct AccuracyRecord: Codable, Equatable {
 
 final class AccuracyLog {
     static let folderName = "AccuracyLog"
+    /// Every write, prune and delete runs here, one at a time.
+    static let queue = DispatchQueue(label: "local.pluck.accuracy-log", qos: .utility)
     /// ~/Library/Application Support/Pluck/AccuracyLog
     static var defaultRoot: URL { AppFolders.history.appendingPathComponent(folderName, isDirectory: true) }
 
@@ -109,11 +113,18 @@ final class AccuracyLog {
         return json
     }
 
-    /// Day folders Pluck made (yyyy-MM-dd), oldest first. Anything else in the folder is left alone.
+    private static func isSymlink(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
+    }
+
+    /// Day folders Pluck made (yyyy-MM-dd), oldest first. Anything else in the folder, and any
+    /// symbolic link, is left alone.
     private func dayFolders() -> [(name: String, url: URL)] {
+        guard !Self.isSymlink(root) else { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
         return names.filter { $0.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil }.sorted()
             .map { ($0, root.appendingPathComponent($0, isDirectory: true)) }
+            .filter { !Self.isSymlink($0.url) }
     }
 
     /// One logged capture's files (JSON and PNG share a name), oldest first.
@@ -125,6 +136,7 @@ final class AccuracyLog {
             let stems = Set(names.map { ($0 as NSString).deletingPathExtension }).sorted()
             for stem in stems {
                 let files = names.filter { ($0 as NSString).deletingPathExtension == stem }.map { day.url.appendingPathComponent($0) }
+                    .filter { !Self.isSymlink($0) }
                 let bytes = files.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? Int) ?? 0) }
                 result.append((day.name + "/" + stem, files, bytes))
             }
@@ -152,6 +164,34 @@ final class AccuracyLog {
         for day in dayFolders() where ((try? fm.contentsOfDirectory(atPath: day.url.path)) ?? []).allSatisfy({ $0 == ".DS_Store" }) {
             try? fm.removeItem(at: day.url)
         }
+    }
+
+    /// Deletes every capture and day folder Pluck made, then the folder itself if nothing else is
+    /// in it (turning the log off).
+    func deleteAll() {
+        let fm = FileManager.default
+        for day in dayFolders() { try? fm.removeItem(at: day.url) }
+        if !Self.isSymlink(root), ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).allSatisfy({ $0 == ".DS_Store" }) {
+            try? fm.removeItem(at: root)
+        }
+    }
+
+    /// Deletes captures that show any of these apps (added to "Never save from" later).
+    func remove(bundleIDs: Set<String>) {
+        guard !bundleIDs.isEmpty else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for entry in entries() {
+            guard let json = entry.files.first(where: { $0.pathExtension == "json" }) else {
+                entry.files.forEach { try? FileManager.default.removeItem(at: $0) }
+                continue
+            }
+            let record = (try? Data(contentsOf: json)).flatMap { try? decoder.decode(AccuracyRecord.self, from: $0) }
+            // A record that doesn't read can't be cleared as safe: it goes too.
+            let apps = Set([record?.bundleID].compactMap { $0 } + (record?.apps ?? []))
+            if record == nil || !apps.isDisjoint(with: bundleIDs) { entry.files.forEach { try? FileManager.default.removeItem(at: $0) } }
+        }
+        prune(maxDays: 0, maxMB: 0)
     }
 
     /// Every logged capture, oldest first (files that don't read are skipped).

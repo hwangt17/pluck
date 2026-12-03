@@ -179,6 +179,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.onKeepAccuracyLog = { [weak self] in
             guard let self else { return }
             self.general.keepAccuracyLog.toggle()
+            // Off deletes what it kept; on starts within its limits.
+            let on = self.general.keepAccuracyLog, days = self.general.accuracyLogDays, megabytes = self.general.accuracyLogMB
+            AccuracyLog.queue.async {
+                if on { AccuracyLog().prune(maxDays: days, maxMB: megabytes) } else { AccuracyLog().deleteAll() }
+            }
             self.refresh()
         }
         model.onShowAccuracyLog = { [weak self] in
@@ -298,6 +303,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 ids.append(id)
             }
             self.history.ignoredBundleIDs = ids
+            // Captures already in the accuracy log that show these apps go too.
+            let added = Set(ids)
+            AccuracyLog.queue.async { AccuracyLog().remove(bundleIDs: added) }
             self.refresh()
         }
     }

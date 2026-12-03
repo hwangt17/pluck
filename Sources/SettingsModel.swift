@@ -91,7 +91,7 @@ let shortcutFootnote = "⇧⌘4 isn’t offered here: macOS uses it for screensh
 let terminalFixFootnote = "Joins lines the terminal or Claude Code wrapped, drops Claude Code’s marks and margin, and turns box tables into Markdown. Code, lists and real line breaks stay. Undo in the pop-up, or ⌥↩ in History, gives back the copy as it was."
 
 /// What "Keep an accuracy log" keeps, and where it stays.
-let accuracyLogFootnote = "Keeps each ⌥C’s picture, the text read from its pixels and the app’s own text when Pluck can read it, so you can see how well Pluck reads. Two weeks and 200 MB at most, oldest first; apps in “Never save from” are skipped. Nothing leaves this Mac."
+let accuracyLogFootnote = "Keeps each ⌥C’s picture, the text read from its pixels and the app’s own text when Pluck can read it, so you can see how well Pluck reads. Two weeks and 200 MB at most, oldest first; apps in “Never save from” are skipped and removed. Turning it off deletes it. Nothing leaves this Mac."
 
 /// "Keep copies for": 0 = forever.
 let keepDayChoices: [(title: String, value: Int)] = [("Forever", 0), ("7 days", 7), ("30 days", 30), ("90 days", 90)]
