@@ -492,7 +492,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let app = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front?.localizedName
         busy = true
         // Settings are read here, on the main thread: the accuracy log keeps ⌥C copies only.
-        let logging = general.keepAccuracyLog && kind == .text
+        // Never for apps in "Never save from" (the log keeps pictures): checked again against the
+        // window under the selection after it's made.
+        let logging = general.keepAccuracyLog && kind == .text && !settings.ignoredBundleIDs.contains(front?.bundleIdentifier ?? "")
         // AppKit's scroller settings are read here, on the main thread; the capture runs on another.
         legacyScrollerWidth = NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         readingTable = kind == .table || kind == .markdown

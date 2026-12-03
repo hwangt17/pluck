@@ -235,16 +235,19 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
 
 // MARK: - Accessibility switches
 
-/// Electron apps build their accessibility tree only when asked. `AXManualAccessibility` is
-/// Electron's switch for that; it has none of `AXEnhancedUserInterface`'s side effects.
+/// Electron apps build their accessibility tree only when asked (it's off by default for
+/// performance). `AXManualAccessibility` is Electron's documented switch for that; unlike
+/// `AXEnhancedUserInterface` it isn't the system-wide "a screen reader is running" signal. Its
+/// cost: the app keeps a full accessibility tree until it quits, so it can run a little slower.
 ///
 /// Never switched:
-/// - Chrome, Arc, Brave, Edge: Chrome only listens to `AXEnhancedUserInterface`, which turns on
-///   its full screen-reader mode for every tab until Chrome quits (2 s after the request) and
-///   makes AppKit animate the app's window moves, which window managers fight. Pluck reads their
-///   text only when their tree is already on (VoiceOver or another assistant turned it on).
-/// - VS Code and other editors: turning it on switches VS Code into screen-reader mode (and
-///   asks about it), and the editor shows only a few lines to accessibility anyway.
+/// - Chrome, Arc, Brave, Edge: Chrome's own code listens only to `AXEnhancedUserInterface`, and
+///   turns on its complete screen-reader mode, for every tab until Chrome quits, 2 s after the
+///   request. That attribute is also known to break window managers' moves (Magnet, Rectangle).
+///   Pluck reads their text only when their tree is already on (VoiceOver or another assistant).
+/// - VS Code and other editors: Electron tells the app accessibility turned on, which VS Code is
+///   believed to take as a screen reader (unverified), and its editor shows only a few lines to
+///   accessibility anyway.
 enum AccessibilitySwitch {
     static let attribute = "AXManualAccessibility"
     /// Electron apps where the switch is worth its cost: chat and notes, mostly prose.
@@ -376,7 +379,7 @@ final class WebAreaTextSource: RegionTextSource {
         let rest = raw.dropFirst(leading.count)
         let trailing = String(rest.reversed().prefix(while: \.isWhitespace).reversed())
         let text = String(rest.dropLast(trailing.count))
-        guard !text.isEmpty, leading.count <= 8, trailing.count <= 8 else { return nil }
+        guard !text.isEmpty, leading.count <= 200, trailing.count <= 200 else { return nil }
         var box: CGRect?
         if leading.isEmpty && trailing.isEmpty {
             box = bounds(line)
