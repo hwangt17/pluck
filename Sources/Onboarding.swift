@@ -441,7 +441,11 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         // Stays visible next to System Settings while you switch permissions on.
         window.level = .floating
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        window.contentView = NSHostingView(rootView: OnboardingView(model: model))
+        // Pluck sets this window's size itself. Without this, SwiftUI and the window keep resizing each
+        // other and AppKit aborts the app (crash 3 Dec 18:17, NSWindow _postWindowNeedsUpdateConstraints).
+        let host = NSHostingView(rootView: OnboardingView(model: model))
+        host.sizingOptions = []
+        window.contentView = host
         window.delegate = self
         window.center()
         self.window = window

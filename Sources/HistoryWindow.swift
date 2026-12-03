@@ -122,7 +122,11 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.level = .floating
         panel.delegate = self
-        panel.contentView = NSHostingView(rootView: HistoryView(model: model))
+        // Pluck sets this window's size itself. Without this, SwiftUI and the window keep resizing each
+        // other and AppKit aborts the app (crash 3 Dec 18:17, NSWindow _postWindowNeedsUpdateConstraints).
+        let host = NSHostingView(rootView: HistoryView(model: model))
+        host.sizingOptions = []
+        panel.contentView = host
         panel.center()
         panel.navigate = { [weak self] offset in self?.move(offset) }
         panel.choose = { [weak self] paste in self?.choose(paste: paste) }

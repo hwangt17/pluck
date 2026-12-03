@@ -24,14 +24,14 @@ final class PluckHUD {
             self?.onButton(button)
         }
         let host = hosting ?? HUDHostingView(rootView: AnyView(content))
+        host.sizingOptions = []  // the pop-up sets its own size (see measuredSize)
         host.rootView = AnyView(content)
         host.onHover = { [weak self] inside in self?.hoverChanged(inside) }
         // Only a card with a button takes the pointer; a stale hover from an earlier card mustn't keep this one up.
         if card.button == nil { host.resetHover() }
         hosting = host
         panel.contentView = host
-        host.layoutSubtreeIfNeeded()
-        let size = host.fittingSize
+        let size = measuredSize(host.rootView)
         let room = HUDWindowContent.shadowRoom
         let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
         let cardSize = CGSize(width: size.width - room * 2, height: size.height - room * 2)
@@ -206,4 +206,12 @@ final class TextCheckWindow: NSObject, NSWindowDelegate {
         ])
         return panel
     }
+}
+
+/// The size SwiftUI wants for `view`, measured in a hosting view outside any window. A window's own
+/// hosting view has its sizing switched off (its fittingSize is then zero), so it can't be asked.
+func measuredSize<V: View>(_ view: V) -> CGSize {
+    let probe = NSHostingView(rootView: view)
+    probe.layoutSubtreeIfNeeded()
+    return probe.fittingSize
 }

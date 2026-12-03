@@ -78,8 +78,10 @@ final class MenuPanelController: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { close() }
 
     private func layout() {
-        hosting.layoutSubtreeIfNeeded()
-        let size = hosting.fittingSize
+        // The panel sets its own size. A hosting view that also sizes the window can loop until AppKit
+        // aborts (crash 3 Dec 18:17), so measure with a detached copy and switch the live one's sizing off.
+        hosting.sizingOptions = []
+        let size = measuredSize(hosting.rootView)
         var anchor: NSRect?
         var screen = NSScreen.main ?? NSScreen.screens[0]
         if let button = anchorButton, let window = button.window {
