@@ -74,7 +74,8 @@ func render(_ input: String) throws -> (String, String) {
     let pattern = #"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]"#
     let regex = try NSRegularExpression(pattern: pattern)
     let source = input as NSString
-    var style = Style(), pos = 0, plain = "", html = "<pre style=\"font-family:Menlo,monospace;white-space:pre\">"
+    // The pasteboard HTML has no HTTP headers, so declare UTF-8 for non-ASCII text such as Korean.
+    var style = Style(), pos = 0, plain = "", html = "<meta charset=\"utf-8\"><pre style=\"font-family:Menlo,monospace;white-space:pre\">"
     func append(_ end: Int) {
         guard pos < end else { return }
         let chunk = source.substring(with: NSRange(location: pos, length: end-pos))
