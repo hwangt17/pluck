@@ -1,0 +1,6 @@
+    "name": "pluck-history-export",
+    "description": "Exports clipboard history entries as JSON for backup and analysis",
+    "entries": [
+      { "id": "6F1A2B3C", "kind": "text", "preview": "npm run build && npm test" },
+      { "id": "4D5E6F70", "kind": "image", "preview": "Area capture" }
+    ],

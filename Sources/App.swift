@@ -446,7 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .turnOnAccessibility: fixPermission(.accessibility)
         case .undoFormat:
             // Marked as Pluck's own, so it isn't fixed again; History keeps the fixed entry (⌥↩ there too).
-            if let original = undoOriginal { store.write(original) }
+            if let original = undoOriginal { store.undoFix(original) }
             undoOriginal = nil
         case .copyReadText:
             let item = NSPasteboardItem()

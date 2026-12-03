@@ -1,0 +1,3 @@
+    Note: the history window lists every copy, newest first, grouped by day.
+    Each card shows the first line of the copy and the app it came from.
+    Images get a small thumbnail and files fade when they have been moved.

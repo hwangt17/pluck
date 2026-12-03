@@ -187,6 +187,8 @@ final class ClipStore {
     private let io = DispatchQueue(label: "Pluck.ClipStore.io", qos: .utility)
     private var timer: Timer?
     private var fastPolling = false
+    /// The clipboard's change count right after the last fixed copy was written (for Undo).
+    private var fixedChange: Int?
     private var change: Int
     private var pendingSave: DispatchWorkItem?
 
@@ -327,6 +329,7 @@ final class ClipStore {
     /// history entry into the fixed one (same id and date) that keeps the original.
     private func applyFix(_ fix: FormatFix, original: String, version: Int, entryID: UUID) {
         guard board.changeCount == version, write(fix.text) else { return }
+        fixedChange = board.changeCount
         var fixed: ClipEntry?
         if let index = entries.firstIndex(where: { $0.id == entryID }) {
             let old = entries[index]
@@ -363,6 +366,15 @@ final class ClipStore {
         let written = board.writeObjects([item])
         change = board.changeCount
         return written
+    }
+
+    /// The pop-up's Undo: the original back on the clipboard, only while the fixed text is still there
+    /// (a newer copy is never replaced).
+    @discardableResult
+    func undoFix(_ original: String) -> Bool {
+        guard let fixedChange, board.changeCount == fixedChange else { return false }
+        self.fixedChange = nil
+        return write(original)
     }
 
     /// Puts a fixed entry's original text back on the clipboard (⌥↩ in History) and moves it to the top.

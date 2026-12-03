@@ -124,6 +124,9 @@ private func score(_ set: [Fixture], label: String, modes: [Mode] = Mode.allCase
         let box = "╭──────────────────────────────╮\n│ > fix the parser please       │\n╰──────────────────────────────╯"
         check(CopyFormat.fix(box)?.text == "fix the parser please", "the input box frame goes: \(CopyFormat.fix(box)?.text ?? "nil")")
         check(CopyFormat.fix("x\n", context: FormatContext(strict: true)) == nil, "strict and nothing clear: nothing")
+        check(CopyFormat.fix(table, context: FormatContext(strict: true)) == nil, "strict: a table alone isn't a clear sign")
+        let jest = "  ● HistoryRow › shows the pill\n\n    Expected: true\n    Received: false"
+        check(CopyFormat.fix(jest, context: FormatContext(paneWidths: [40])) == nil, "Jest's ● isn't Claude Code's mark")
         let ink = "⏺ The terminal hands macOS whatever is drawn on the screen, row by\n  row, so a long line arrives broken."
         check(CopyFormat.fix(ink, context: FormatContext(strict: true))?.text == "The terminal hands macOS whatever is drawn on the screen, row by row, so a long line arrives broken.",
               "strict still fixes Claude Code text")
@@ -161,7 +164,8 @@ private func score(_ set: [Fixture], label: String, modes: [Mode] = Mode.allCase
         // are judged by the pane's width. A stream's first row starts mid-row and can't be judged.
         let fullRows = rows.filter { $0.name.hasSuffix("-full") }
         let fullHits = score(fullRows, label: "tmux full rows", modes: [.hint])
-        check((fullHits[.hint] ?? 0) * 10 >= fullRows.count * 8, "pane width known: at least 80% of full rows exact")
+        // Doing no harm comes first here: rows that merely tie the pane's width need more evidence.
+        check((fullHits[.hint] ?? 0) * 10 >= fullRows.count * 5, "pane width known: at least half of the full rows exact")
         check((inkHits[.tmux] ?? 0) * 10 >= inkSet.count * 9, "Claude Code text through tmux: at least 90% exact")
 
         print("- do no harm")
@@ -177,12 +181,60 @@ private func score(_ set: [Fixture], label: String, modes: [Mode] = Mode.allCase
         check(harm.count >= 12, "do-no-harm set loads")
         let harmHits = score(harm, label: "do no harm")
         for mode in Mode.allCases { check(harmHits[mode] == harm.count, "do no harm (\(mode.rawValue)): \(harmHits[mode, default: 0])/\(harm.count)") }
+        // The same text in panes just wider than its widest row, where Claude Code's own text would sit.
+        var swept: [Fixture] = []
+        for fixture in harm {
+            let widest = fixture.copied.components(separatedBy: "\n").map { terminalWidth($0) }.max() ?? 0
+            for width in widest...(widest + 10) {
+                var copy = fixture
+                copy.name += "@\(width)"
+                copy.width = width
+                swept.append(copy)
+            }
+        }
+        let sweptHits = score(swept, label: "do no harm, tight panes", modes: [.tmux, .hint])
+        check(sweptHits[.tmux] == swept.count && sweptHits[.hint] == swept.count, "no harm in panes just wider than the text")
+
+        if let out = ProcessInfo.processInfo.environment["PLUCK_FMT_REAL_OUT"] { realTmux(out) }
 
         if failures > 0 {
             print("CopyFormatTests: \(failures) failure(s)")
             exit(1)
         }
         print("CopyFormatTests: all passed")
+    }
+
+    /// Opt-in (PLUCK_FMT_REAL_OUT=<file>): times reading the user's real tmux server, the way Pluck
+    /// does after a copy, and writes each Claude Code pane's last rows before and after the fix to
+    /// <file> to read by eye. Read-only: list-panes and capture-pane. The file is never committed.
+    static func realTmux(_ out: String) {
+        print("- real tmux server (opt-in, read-only)")
+        let reader = TmuxReader()
+        var times: [Double] = []
+        var panes: [TmuxPane] = []
+        for _ in 0..<5 {
+            let start = Date()
+            panes = reader.panes()
+            times.append(Date().timeIntervalSince(start) * 1000)
+        }
+        let untimed = TmuxReader()
+        untimed.timeout = 5
+        let all = untimed.panes()
+        print(String(format: "  panes: %d (within 150 ms) of %d; read in %@ ms", panes.count, all.count,
+                     times.map { String(format: "%.0f", $0) }.joined(separator: ", ")))
+        var report = ""
+        for pane in all where pane.text.contains("⏺") {
+            let lines = pane.text.components(separatedBy: "\n").map { CopyFormat.trimTrailing($0) }
+            var tail = Array(lines.suffix(80))
+            while tail.last?.isEmpty == true { tail.removeLast() }
+            let copy = tail.joined(separator: "\n")
+            let start = Date()
+            let fixed = CopyFormat.fix(copy, context: FormatContext(paneWidths: [pane.width]))
+            report += "=== pane \(pane.id) width \(pane.width), fixed in \(Int(Date().timeIntervalSince(start) * 1000)) ms: \(fixed?.summary ?? "unchanged")\n"
+            report += "--- before\n\(copy)\n--- after\n\(fixed?.text ?? copy)\n\n"
+        }
+        try? report.write(toFile: out, atomically: true, encoding: .utf8)
+        print("  Claude Code panes written to \(out)")
     }
 
     /// Prints a long command in a private tmux server, then reads it back through TmuxReader.

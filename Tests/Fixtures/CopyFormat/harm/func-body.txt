@@ -1,0 +1,5 @@
+        let listing = HistoryListing.make(entries, filter: model.filter, now: now, calendar: calendar,
+                                          row: { entry in HistoryRow.make(entry, now: now, missingFiles: false) })
+        model.listing = listing
+        model.totalCount = store.entries.count
+        if model.selectedID.map({ !listing.ids.contains($0) }) ?? true { model.selectedID = listing.ids.first }

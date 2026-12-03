@@ -69,7 +69,8 @@ func terminalWidth<S: StringProtocol>(_ text: S) -> Int {
 
 enum CopyFormat {
     /// Claude Code's marks at the start of a line: message, tool result, spinner.
-    static let chromeGlyphs: Set<Character> = ["⏺", "●", "⎿", "✻", "✽", "✶", "✳", "✢", "⎯"]
+    /// (Not ●: Jest and other test runners start lines with it.)
+    static let chromeGlyphs: Set<Character> = ["⏺", "⎿", "✻", "✽", "✶", "✳", "✢", "⎯"]
     /// The biggest copy worth looking at.
     static let maxBytes = 256 * 1024
 
@@ -144,10 +145,16 @@ private struct Fixer {
         let framed = stripInputBox()
         chrome = stripChrome() || framed
         tables = convertTables()
-        let inkWidth = inkWidthMatches()
         // A box table behind a uniform margin is a TUI's drawing too.
-        let ink = chrome || inkWidth || tables > 0 && hasUniformMargin()
-        if context.strict && !ink && !context.terminalWrapsResolved { return nil }
+        let marked = chrome || tables > 0 && hasUniformMargin()
+        // No marks: Claude Code's 2-cell margin and width are only a hint. Act on them only when some
+        // paragraph really wrapped (a join the fit test finds), never on margin alone.
+        var ink = marked
+        if !marked, inkWidthMatches(), wordWrapJoins(skipping: [Join](repeating: .none, count: rows.count)).contains(where: { $0.1 != .none }) {
+            ink = true
+        }
+        // VS Code / Cursor: only clear signs (Claude Code's marks, or tmux found the copy).
+        if context.strict && !chrome && !context.terminalWrapsResolved { return nil }
         var joins = [Join](repeating: .none, count: rows.count)
         var charJoins = 0
         var wordJoins = 0
@@ -261,6 +268,8 @@ private struct Fixer {
         guard hasUniformMargin() else { return false }
         let rest = filled.filter { $0.offset > 0 && !$0.element.content.hasPrefix("> ") }
         let margin = rest.map(\.element.indent).min() ?? 0
+        // Claude Code's margin is two cells; deeper indents are code, config or quotes.
+        guard margin == 2 else { return false }
         let widths = filled.map { $0.offset == 0 && $0.element.indent == 0 ? $0.element.width + margin : $0.element.width }
         guard let widest = widths.max() else { return false }
         // Ink leaves the last cells free; a row at the very edge was cut by the terminal instead.
@@ -292,22 +301,35 @@ private struct Fixer {
                 candidates.append((index, wideNext ? .tight(dropIndent: false) : .space))
             }
         }
-        if hinted != nil { return candidates }
+        if hinted != nil {
+            candidates = candidates.filter { !isArt(rows[$0.0].content) && !isArt(rows[$0.0 + 1].content) }
+            // One row that happens to be as wide as the pane proves nothing (the line may simply be that
+            // long). Several full rows, most of the rows that continue, or a cut no word wrap makes, do.
+            let continuing = (0..<(rows.count - 1)).filter { !rows[$0].isBlank && !rows[$0 + 1].isBlank && !rows[$0].locked }.count
+            let many = candidates.count >= 3 && candidates.count * 10 >= continuing * 6
+            return many || cutsMidToken(candidates) ? candidates : []
+        }
         // tmux is running and these rows stop short of every pane's edge: a rectangle cut out of the
         // screen, or text that was never wrapped. Rows wider than every pane came from somewhere else.
         if !context.paneWidths.isEmpty, widest < (context.paneWidths.max() ?? 0) { return [] }
         // No pane width to go by: only exact full rows, several of them, in text that isn't art or code.
         let full = candidates.filter { rows[$0.0].width == width && !isArt(rows[$0.0].content) && !isArt(rows[$0.0 + 1].content) }
         guard full.count >= 2, width >= 40 else { return [] }
-        // Hand-wrapped prose also has rows that tie for the widest. Only a terminal cuts where a word
-        // wrap never would: before a space, between two digits, inside a path or query.
-        let cutMidToken = full.contains { index, _ in
+        return cutsMidToken(full) ? full : []
+    }
+
+    /// Hand-wrapped prose also has rows that tie for the widest. Only a terminal cuts where a word wrap
+    /// never would: before a space, between two digits, inside a path or query.
+    func cutsMidToken(_ joins: [(Int, Join)]) -> Bool {
+        joins.contains { index, _ in
             let row = rows[index].text, next = rows[index + 1].text
             guard let last = row.last, let first = next.first else { return false }
-            if first == " " || last.isNumber && first.isNumber { return true }
-            return "/=&?#_%([{".contains(last) || "/=&?#._%)]}".contains(first)
+            // One space: the cut fell just before a space. Indented code starts with more.
+            if first == " ", next.dropFirst().first != " " { return true }
+            if last.isNumber && first.isNumber { return true }
+            // (Not brackets: code lines end with an opening one and start with a closing one.)
+            return "/=&?#_%".contains(last) || "/=&?#._%".contains(first)
         }
-        return cutMidToken ? full : []
     }
 
     // MARK: Known shapes
