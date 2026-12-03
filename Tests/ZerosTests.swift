@@ -66,6 +66,19 @@ import AppKit
             let text = prose.string(forType: .string) ?? ""
             precondition(text.contains("Ørsted") && text.contains("Søren") && text.contains("Østerbro"), "Danish at \(scale)x: \(text)")
         }
+        // Old-style figures draw zeros at x-height; in prose they stay digits.
+        precondition(resolveZeros("2025,", shapes: [nil, .smallRing, nil, nil, nil], code: false, zerosMarked: false) == "2025,")
+        precondition(resolveZeros("10일", shapes: [nil, .smallRing, nil], code: false, zerosMarked: false) == "10일")
+        precondition(resolveZeros("f0r", shapes: [nil, .smallRing, nil], code: false, zerosMarked: false) == "for")
+        let figures = ["Costs rose from $1,250,000 in 2025 to 0.04% of 1500,", "and v2.4.0 shipped on the 10th with 30% less."]
+        for font in [NSFont(name: "Georgia", size: 13)!, NSFont(descriptor: NSFont.systemFont(ofSize: 14).fontDescriptor.withDesign(.serif)!, size: 14)!] {
+            for scale: CGFloat in [1, 2] {
+                let text = try recognizeCapture(render(figures, font: font, scale: scale), asTable: false).string(forType: .string) ?? ""
+                for number in ["1,250,000", "2025", "0.04%", "1500", "v2.4.0", "30%"] {
+                    precondition(text.contains(number), "\(font.fontName) \(scale)x lost \(number): \(text)")
+                }
+            }
+        }
         print("Zero tests passed")
     }
 }

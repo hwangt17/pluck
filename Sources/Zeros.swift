@@ -191,7 +191,10 @@ func resolveZeros(_ word: String, shapes: [ZeroShape?], code: Bool, zerosMarked:
         case .eight:
             if ["0", "Ø", "ø", "θ", "Θ"].contains(character) { characters[index] = "8" }
         case .smallRing:
-            if character == "0" { characters[index] = "o" }
+            // Old-style figures (Georgia, New York) draw every zero at x-height, so in
+            // prose a short zero stays a zero unless a Latin letter touches it (`f0r`).
+            let touchesLetter = [index - 1, index + 1].contains { characters.indices.contains($0) && characters[$0].isASCII && characters[$0].isLetter }
+            if character == "0" && (code || touchesLetter) { characters[index] = "o" }
         case .ring:
             if character == "0" && zerosMarked { characters[index] = "O" }
         case .tall:
