@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Developer mode (PNG renders with sample data). Before anything touches history, settings,
         // hot keys or a running Pluck.
         if ScreenRenderer.handle(CommandLine.arguments) { exit(0) }
+        // `Pluck --accuracy-report [folder]`: sums up the accuracy log and exits (reads files only).
+        if AccuracyReport.handle(CommandLine.arguments) { exit(0) }
         let application = NSApplication.shared
         // One Pluck at a time (LSMultipleInstancesProhibited covers launches through Launch Services;
         // this covers running the executable directly). Hand over to the running copy and quit.
@@ -489,13 +491,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let front = NSWorkspace.shared.frontmostApplication
         let app = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front?.localizedName
         busy = true
+        // Settings are read here, on the main thread: the accuracy log keeps ⌥C copies only.
+        let logging = general.keepAccuracyLog && kind == .text
         // AppKit's scroller settings are read here, on the main thread; the capture runs on another.
         legacyScrollerWidth = NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         readingTable = kind == .table || kind == .markdown
         if kind != .fullScreen { glyph.update { $0.beginSelecting() } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let outcome = self.performCapture(kind, region: region, app: app) { stage in
+            let outcome = self.performCapture(kind, region: region, app: app, logging: logging) { stage in
                 DispatchQueue.main.async { self.captureStageChanged(stage) }
             }
             DispatchQueue.main.async { self.finishCapture(outcome) }
@@ -538,7 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private enum CaptureOutcome {
         /// `text`: what the pop-up's Show text shows. `info`: what history records about the capture.
-        case copied(NSPasteboardItem, report: PluckReport, text: String?, info: CaptureInfo)
+        case copied(NSPasteboardItem, report: PluckReport, text: String?, info: CaptureInfo, log: PendingLog? = nil)
         case cancelled
         case exactCopyFailed(ExactCopyFailure)
         case failed(Error)
@@ -546,7 +550,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does. `stage` reports
     /// progress (from this thread).
-    private func performCapture(_ kind: CaptureKind, region: CGRect?, app: String?, stage: (CaptureStage) -> Void) -> CaptureOutcome {
+    /// One capture for the accuracy log, written after the copy.
+    private struct PendingLog {
+        let record: AccuracyRecord
+        let png: Data?
+    }
+
+    private func performCapture(_ kind: CaptureKind, region: CGRect?, app: String?, logging: Bool = false,
+                                stage: (CaptureStage) -> Void) -> CaptureOutcome {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: url) }
         do {
@@ -568,6 +579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // screencapture may return success without creating a file when selection is cancelled.
             guard FileManager.default.fileExists(atPath: url.path) else { return .cancelled }
             guard process.terminationStatus == 0 else { throw CaptureError.failed }
+            let readStart = ProcessInfo.processInfo.systemUptime
             stage(.reading(selection: captureRectangle(at: url)))
             if kind == .image || kind == .window || kind == .fullScreen {
                 let data = try Data(contentsOf: url)
@@ -582,7 +594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                info: CaptureInfo(mode: mode, exact: nil, width: width, height: height))
             }
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
-            let result = try textItem(from: image, at: url, kind: kind) { stage(.table) }
+            var trace = ReadTrace()
+            let result = try textItem(from: image, at: url, kind: kind, trace: &trace) { stage(.table) }
             let text = result.item.string(forType: .string) ?? ""
             let report: PluckReport
             var info: CaptureInfo
@@ -596,7 +609,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 info = CaptureInfo(mode: terminal ? .terminal : .text, exact: result.exact, monospaced: result.monospaced,
                                    lines: lineCount(text))
             }
-            return .copied(result.item, report: report, text: text, info: info)
+            var log: PendingLog?
+            if logging {
+                let rect = captureRectangle(at: url)
+                let record = AccuracyRecord(date: Date(), bundleID: rect.flatMap { appUnder($0)?.bundleID }, trace: trace,
+                                            totalSeconds: ProcessInfo.processInfo.systemUptime - readStart,
+                                            pixelWidth: image.width, pixelHeight: image.height, selection: rect)
+                log = PendingLog(record: record, png: try? Data(contentsOf: url))
+            }
+            return .copied(result.item, report: report, text: text, info: info, log: log)
         } catch let error as ExactCopyFailure {
             return .exactCopyFailed(error)
         } catch {
@@ -614,9 +635,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         readingCard = nil
         var success = false
         switch outcome {
-        case let .copied(item, report, text, info):
+        case let .copied(item, report, text, info, log):
             // History records how Pluck made it (same turn as the write, so it's this copy's entry).
             guard copyToClipboard(item, capture: info) else { break }
+            if let log { keepInAccuracyLog(log) }
             success = true
             hudText = text
             switch report {
@@ -637,6 +659,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showCard(.card(for: error is RecognitionError ? .noText : .failed(error.localizedDescription)))
         }
         glyph.update { $0.finish(success: success, at: Date()) }
+    }
+
+    private let accuracyLogQueue = DispatchQueue(label: "local.pluck.accuracy-log", qos: .utility)
+
+    /// Writes a capture to the accuracy log, off the main thread. Apps in "Never save from" (password
+    /// managers) are never logged: the log keeps pictures.
+    private func keepInAccuracyLog(_ log: PendingLog) {
+        guard general.keepAccuracyLog, !settings.ignoredBundleIDs.contains(log.record.bundleID ?? "") else { return }
+        let days = general.accuracyLogDays, megabytes = general.accuracyLogMB
+        accuracyLogQueue.async {
+            do {
+                try AccuracyLog().record(log.record, png: log.png, maxDays: days, maxMB: megabytes)
+            } catch {
+                NSLog("Pluck could not write the accuracy log: %@", error.localizedDescription)
+            }
+        }
     }
 
     @discardableResult
@@ -672,7 +710,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// `onTable` runs (on this thread) when Pluck starts reading a table's cells.
-    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind, onTable: () -> Void) throws -> TextCapture {
+    /// `trace` records how the text was read, for the accuracy log.
+    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind, trace: inout ReadTrace,
+                          onTable: () -> Void) throws -> TextCapture {
         var lineBoxes: [CGRect] = []
         var lineTexts: [String] = []
         var wordBoxes: [CGRect] = []
@@ -681,6 +721,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let terminal = kind == .text ? terminalWindow(around: url) : nil
         var reflow: TerminalColumns?
         let optical: NSPasteboardItem
+        let ocrStart = ProcessInfo.processInfo.systemUptime
+        defer { if trace.ocrSeconds == 0 { trace.ocrSeconds = ProcessInfo.processInfo.systemUptime - ocrStart } }
         do {
             optical = (kind == .terminal || kind == .exactTerminal)
                 ? try recognizeTerminalCapture(image, reportLines: recordLines)
@@ -695,11 +737,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   isIsolatedSymbolRun(raw), selectionIsUnchanged(image, in: rect) else {
                 throw RecognitionError.noText
             }
+            trace.appText = raw
+            trace.appSource = "text element"
+            trace.verdict = .used
+            trace.used = "app"
             return TextCapture(item: native, exact: true)
         }
+        trace.ocrSeconds = ProcessInfo.processInfo.systemUptime - ocrStart
         let tableRequested = kind == .table || kind == .markdown
         let textOrTable = tableRequested || kind == .text
         let opticalText = optical.string(forType: .string) ?? ""
+        trace.ocrText = opticalText
         if kind == .exactTerminal {
             func failure(_ reason: String) -> ExactCopyFailure {
                 ExactCopyFailure(reason: reason, recognized: opticalText)
@@ -738,10 +786,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 table = structured
                 verifiedGrid = true
             } else if let native = nativeTextCapture(in: rect, lineRects: anchors),
-                      let value = native.string(forType: .string),
-                      agreesWithCapture(value, opticalText), selectionIsUnchanged(image, in: rect) {
-                nativeText = native
-                if textOrTable, let parsed = terminalTableTSV(value) { table = parsed; verifiedGrid = true }
+                      let value = native.string(forType: .string) {
+                trace.appText = value
+                trace.appSource = "text element"
+                if !agreesWithCapture(value, opticalText) {
+                    trace.verdict = .disagreed
+                } else if !selectionIsUnchanged(image, in: rect) {
+                    trace.verdict = .changed
+                } else {
+                    trace.verdict = .used
+                    nativeText = native
+                    if textOrTable, let parsed = terminalTableTSV(value) { table = parsed; verifiedGrid = true }
+                }
             }
             // Web content (Safari, Mail, Chrome-family, Electron) has no one text element to read:
             // read it row by row, in 0.3 s at most, and only after a quick first try.
@@ -751,16 +807,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let read = webTextCapture(selection: rect, rows: zip(anchors, lineTexts).map { (box: $0.0, text: $0.1) },
                                           pid: owner.pid, bundleID: owner.bundleID, launched: owner.launched,
                                           allowSwitch: general.exactTextSwitches, memory: accessibilitySwitches, seconds: 0.3)
-                if let value = read.text, agreesWithCapture(value, opticalText), selectionIsUnchanged(image, in: rect) {
-                    let item = NSPasteboardItem()
-                    if item.setString(value, forType: .string) { nativeText = item }
+                if read.candidate != nil || trace.appText == nil {
+                    trace.appText = read.candidate
+                    trace.appSource = "web"
+                    trace.verdict = read.verdict
+                }
+                if let value = read.text {
+                    if !agreesWithCapture(value, opticalText) {
+                        trace.verdict = .disagreed
+                    } else if !selectionIsUnchanged(image, in: rect) {
+                        trace.verdict = .changed
+                    } else {
+                        let item = NSPasteboardItem()
+                        if item.setString(value, forType: .string) { nativeText = item }
+                    }
                 }
             }
+            trace.appSeconds = ProcessInfo.processInfo.systemUptime - started
         }
         if textOrTable {
             if !verifiedGrid, tableRequested || table != nil, let structured = documentTableTSV(image),
                tableContentMatches(structured, opticalText) { table = structured }
             if let table {
+                trace.used = verifiedGrid ? "app table" : "table"
                 if kind == .markdown {
                     guard let value = markdownTable(from: table) else { throw CaptureError.invalidTable }
                     let item = NSPasteboardItem()
@@ -773,6 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let preformatted = optical.data(forType: .html).map { String(decoding: $0, as: UTF8.self).contains("<body><pre>") } ?? false
         let code = kind == .terminal || preformatted
         if let nativeText {
+            trace.used = "app"
             // The pixels' rows were Claude Code's word wraps: the app's own rows get the same joins, in the
             // same place in the window. Rearranged, so not the app's text as it was.
             if let reflow, let value = nativeText.string(forType: .string) {

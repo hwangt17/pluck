@@ -21,6 +21,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var playSound = false
     @Published var fixTerminalCopies = true
     @Published var exactTextSwitches = true
+    @Published var keepAccuracyLog = false
 
     // Shortcuts
     @Published var keys: [ShortcutAction: String] = [:]
@@ -55,6 +56,8 @@ final class SettingsViewModel: ObservableObject {
     var onPlaySound: () -> Void = {}
     var onFixTerminalCopies: () -> Void = {}
     var onExactTextSwitches: () -> Void = {}
+    var onKeepAccuracyLog: () -> Void = {}
+    var onShowAccuracyLog: () -> Void = {}
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
@@ -166,6 +169,14 @@ struct SettingsView: View {
                 }
             }
             Footnote(text: terminalFixFootnote)
+            GroupTitle(text: "Accuracy")
+            CardList {
+                SettingRow(title: "Keep an accuracy log (local only)", subtitle: "Each ⌥C’s capture and both readings") {
+                    if model.keepAccuracyLog { SmallButton(title: "Show accuracy log", ghost: true, action: model.onShowAccuracyLog) }
+                    PluckToggle(isOn: model.keepAccuracyLog, action: model.onKeepAccuracyLog)
+                }
+            }
+            Footnote(text: accuracyLogFootnote)
         }
     }
 

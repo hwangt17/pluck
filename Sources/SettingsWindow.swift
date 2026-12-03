@@ -109,6 +109,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.playSound = general.playSound
         model.fixTerminalCopies = general.fixTerminalCopies
         model.exactTextSwitches = general.exactTextSwitches
+        model.keepAccuracyLog = general.keepAccuracyLog
         model.keys = shortcuts.all.mapValues(\.display)
         model.saving = !history.historyPaused
         model.keepDays = history.keepDays
@@ -174,6 +175,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.general.exactTextSwitches.toggle()
             self.refresh()
+        }
+        model.onKeepAccuracyLog = { [weak self] in
+            guard let self else { return }
+            self.general.keepAccuracyLog.toggle()
+            self.refresh()
+        }
+        model.onShowAccuracyLog = { [weak self] in
+            do {
+                NSWorkspace.shared.open(try AccuracyLog().ensureRoot())
+            } catch {
+                self?.showError("Could not open the accuracy log: \(error.localizedDescription)")
+            }
         }
         model.onRecord = { [weak self] action in self?.record(action) }
         model.onUseAnyway = { [weak self] in
