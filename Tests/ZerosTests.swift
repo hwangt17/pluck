@@ -1,0 +1,71 @@
+import AppKit
+
+// Run: ./test.sh
+@main enum ZerosTests {
+    static func render(_ lines: [String], font: NSFont, scale: CGFloat) -> CGImage {
+        let size = font.pointSize, width: CGFloat = 640
+        let height = CGFloat(lines.count) * size * 1.5 + 30
+        let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        for (index, line) in lines.enumerated() {
+            (line as NSString).draw(at: NSPoint(x: 14, y: height - 15 - CGFloat(index + 1) * size * 1.5),
+                                    withAttributes: [.font: font, .foregroundColor: NSColor.black])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()!
+    }
+
+    static func main() throws {
+        _ = NSApplication.shared
+        // Words alone, no pixels: numbers, hex, versions and lone marks are zeros.
+        let none: [ZeroShape?] = []
+        for (input, expected) in [("Ø", "0"), ("θ", "0"), ("v1.Ø.Ø", "v1.0.0"), ("127.Ø.Ø.1", "127.0.0.1"), ("1ØØ", "100"),
+                                  ("3e@a4f9d010", "3e0a4f9d010"), ("1O0", "100"), ("0xOF", "0x0F"), ("ex0F", "0x0F"), ("8x1F", "0x1F"),
+                                  ("0o17", "0o17"), ("Ørsted", "Ørsted"), ("Søren", "Søren"), ("exec", "exec"), ("user@host", "user@host"),
+                                  ("Oxford", "Oxford"), ("e", "e"), ("o", "o")] {
+            let got = resolveZeros(input, shapes: none, code: true, zerosMarked: false)
+            precondition(got == expected, "\(input) -> \(got), expected \(expected)")
+        }
+        // Outside code only words with a digit change; Danish stays Danish.
+        precondition(resolveZeros("Ø", shapes: none, code: false, zerosMarked: false) == "Ø")
+        precondition(resolveZeros("Ørsted", shapes: [.markedZero], code: false, zerosMarked: true) == "Ørsted")
+        precondition(resolveZeros("1Ø", shapes: none, code: false, zerosMarked: false) == "10")
+        // Pixel verdicts.
+        precondition(resolveZeros("e", shapes: [.tall], code: true, zerosMarked: false) == "0")
+        precondition(resolveZeros("return", shapes: [nil, .markedZero, nil, nil, nil, nil], code: true, zerosMarked: true) == "return")
+        precondition(resolveZeros("0017", shapes: [nil, .smallRing, nil, nil], code: true, zerosMarked: false) == "0o17")
+        precondition(resolveZeros("0000", shapes: [.ring, .markedZero, .ring, .markedZero], code: true, zerosMarked: true) == "O0O0")
+        precondition(resolveZeros("0000", shapes: [.ring, .ring, .ring, .ring], code: true, zerosMarked: false) == "0000")
+        precondition(resolveZeros("88", shapes: [.markedZero, .eight], code: true, zerosMarked: true) == "08")
+        precondition(resolveZeros("0Ø", shapes: [nil, .eight], code: true, zerosMarked: false) == "08")
+
+        // Synthetic renders. Before: `return Ø`, `exit e`, `0017`, `0000`, `…3e@a4f…`.
+        let lines = ["return 0", "exit 0", "O0O0", "0o17", "1000000", "0x0F", "127.0.0.1", "v1.0.0",
+                     "9f1c0e7a3b4d500c1e0a8f20d0b6c3e0a4f9d010", "$ ls -la ~/code"]
+        let fonts = [NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), NSFont(name: "Menlo-Regular", size: 12)!,
+                     NSFont(name: "Monaco", size: 12)!]
+        for font in fonts {
+            let capture = render(lines, font: font, scale: 2)
+            for (mode, item) in [("terminal", try recognizeTerminalCapture(capture)), ("text", try recognizeCapture(capture, asTable: false))] {
+                let got = item.string(forType: .string) ?? ""
+                precondition(got == lines.joined(separator: "\n"), "\(font.fontName) 2x \(mode):\n\(got)")
+            }
+        }
+        // 1x: lone zeros and hashes; O vs 0 and 0o need 2x (see the report).
+        let small = ["return 0", "exit 0", "1000000", "v1.0.0", "$ ls -la ~/code"]
+        let got = try recognizeTerminalCapture(render(small, font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), scale: 1)).string(forType: .string) ?? ""
+        precondition(got == small.joined(separator: "\n"), "SF Mono 1x:\n\(got)")
+        // Danish prose keeps Ø and ø.
+        for scale: CGFloat in [1, 2] {
+            let prose = try recognizeCapture(render(["Ørsted og Søren går til Østerbro."], font: NSFont.systemFont(ofSize: 14), scale: scale), asTable: false)
+            let text = prose.string(forType: .string) ?? ""
+            precondition(text.contains("Ørsted") && text.contains("Søren") && text.contains("Østerbro"), "Danish at \(scale)x: \(text)")
+        }
+        print("Zero tests passed")
+    }
+}
