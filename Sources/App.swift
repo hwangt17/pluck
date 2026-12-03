@@ -8,6 +8,9 @@ private final class HistoryPanel: NSPanel {
     var choose: ((_ paste: Bool) -> Void)?
     var dismissPicker: (() -> Void)?
     var deleteSelection: (() -> Void)?
+    /// The search text, so Esc and ⌘⌫ act on it before acting on the window or list.
+    var searchText: (() -> String)?
+    var clearSearch: (() -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, isKeyWindow,
@@ -18,8 +21,14 @@ private final class HistoryPanel: NSPanel {
             case (kVK_DownArrow, []): navigate?(1); return
             case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): choose?(true); return
             case (kVK_Return, .command), (kVK_ANSI_KeypadEnter, .command): choose?(false); return
-            case (kVK_Escape, []): dismissPicker?(); return
-            case (kVK_Delete, .command), (kVK_ForwardDelete, .command): deleteSelection?(); return
+            case (kVK_Escape, []):
+                // Esc first clears a search, then closes.
+                if searchText?().isEmpty == false { clearSearch?() } else { dismissPicker?() }
+                return
+            case (kVK_Delete, .command), (kVK_ForwardDelete, .command):
+                // While typing a search, ⌘⌫ edits the text; it deletes the row only from the list
+                // or from an empty search field.
+                if firstResponder is NSTableView || searchText?().isEmpty != false { deleteSelection?(); return }
             case (kVK_Delete, []) where firstResponder is NSTableView: deleteSelection?(); return
             case (kVK_ForwardDelete, []) where firstResponder is NSTableView: deleteSelection?(); return
             default: break
@@ -93,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        NSApp.mainMenu = Self.hiddenMainMenu()
         if !historyPaused { store.start() }
         setupMenu()
         registerHotKeys()
@@ -105,6 +115,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         store.stop()
         store.flush()
         hotKeyCenter.unregisterAll()
+    }
+
+    /// Never shown (Pluck has no menu bar of its own), but its key equivalents make ⌘X/⌘C/⌘V/⌘A/⌘Z
+    /// work in the History search field and ⌘W close the panel.
+    private static func hiddenMainMenu() -> NSMenu {
+        let main = NSMenu()
+        func submenu(_ title: String, _ items: [(String, Selector, String, NSEvent.ModifierFlags)]) {
+            let menu = NSMenu(title: title)
+            for (title, action, key, modifiers) in items {
+                let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+                item.keyEquivalentModifierMask = modifiers
+                menu.addItem(item)
+            }
+            let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            holder.submenu = menu
+            main.addItem(holder)
+        }
+        submenu("Pluck", [])
+        submenu("Edit", [("Undo", Selector(("undo:")), "z", .command), ("Redo", Selector(("redo:")), "z", [.command, .shift]),
+                         ("Cut", #selector(NSText.cut(_:)), "x", .command), ("Copy", #selector(NSText.copy(_:)), "c", .command),
+                         ("Paste", #selector(NSText.paste(_:)), "v", .command),
+                         ("Select All", #selector(NSText.selectAll(_:)), "a", .command)])
+        submenu("Window", [("Close", #selector(NSWindow.performClose(_:)), "w", .command)])
+        return main
     }
 
     private func setupMenu() {
@@ -414,6 +448,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         }
         panel.dismissPicker = { [weak self] in self?.dismissHistory() }
         panel.deleteSelection = { [weak self] in self?.deleteSelectedEntry() }
+        panel.searchText = { [weak self] in self?.searchField?.stringValue ?? "" }
+        panel.clearSearch = { [weak self] in
+            self?.searchField?.stringValue = ""
+            self?.reloadHistory()
+        }
         panel.title = "Clipboard History"
         panel.center()
         panel.isReleasedWhenClosed = false
@@ -501,6 +540,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         label.maximumNumberOfLines = 2
         label.font = .systemFont(ofSize: 13)
         return label
+    }
+
+    /// ⌘W or the close button: hand focus back like Esc does.
+    func windowWillClose(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === historyWindow else { return }
+        previousApp?.activate(options: [])
     }
 
     private func dismissHistory() {
