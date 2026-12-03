@@ -92,6 +92,9 @@ struct HUDCard: Equatable {
         return stays ? .normal : .happy
     }
 
+    /// What the hen shouts in a compact pop-up.
+    var shout: String { stays ? "Hmm…" : "Pluck!" }
+
     /// The hen alone: 1.4 s (its pop settles in about 0.7 s). A card: 1.5 s. 4 s when there's a button to reach.
     var duration: TimeInterval { button != nil ? 4 : compact ? 1.4 : 1.5 }
 
@@ -306,9 +309,9 @@ final class GeneralSettings {
         set { defaults.set(newValue, forKey: Key.fixTerminalCopies) }
     }
 
-    /// A soft sound on a successful capture. Off unless turned on.
+    /// A soft pop with the hen on a successful capture. On unless turned off.
     var playSound: Bool {
-        get { defaults.bool(forKey: Key.playSound) }
+        get { defaults.object(forKey: Key.playSound) == nil ? true : defaults.bool(forKey: Key.playSound) }
         set { defaults.set(newValue, forKey: Key.playSound) }
     }
 }

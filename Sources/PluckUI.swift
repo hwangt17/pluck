@@ -280,67 +280,111 @@ struct HUDView: View {
     }
 }
 
-/// The small pop-up for successes and progress: just the hen, popping up by the pointer, plus the
-/// card's button (Undo, Show text) when it has one. No card around it.
+/// Plays a compact pop-up's exit: set by `PluckHUD.hide` just before the window goes.
+final class HenPopMotion: ObservableObject {
+    @Published var leaving = false
+}
+
+/// A speech bubble with its tail at the bottom left, pointing back at the hen.
+struct ShoutBubble: Shape {
+    func path(in rect: CGRect) -> Path {
+        let tail: CGFloat = 6
+        let body = CGRect(x: rect.minX + tail, y: rect.minY, width: rect.width - tail, height: rect.height - tail)
+        var path = Path(roundedRect: body, cornerRadius: min(10, body.height / 2), style: .continuous)
+        path.move(to: CGPoint(x: body.minX + 6, y: body.maxY - 1))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: body.minX + 15, y: body.maxY - 1))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// The small pop-up for successes and progress: the hen, no box around it, shouting "Pluck!" in a
+/// bubble. It hops in, the bubble pops a beat later, and both hop away at the end. The card's
+/// button (Undo, Show text) sits under the bubble when it has one.
 struct HenPop: View {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var card: HUDCard
+    @ObservedObject var motion: HenPopMotion
     var onButton: (HUDButton) -> Void = { _ in }
-    @State private var shown: Bool
+    @State private var henUp: Bool
+    @State private var bubbleUp: Bool
 
-    /// `animated`: start small and pop up (the live pop-up); false draws it at rest (rendered screens).
-    init(card: HUDCard, animated: Bool = false, onButton: @escaping (HUDButton) -> Void = { _ in }) {
+    /// `animated`: start hidden and pop in (the live pop-up); false draws it at rest (rendered screens).
+    init(card: HUDCard, motion: HenPopMotion = HenPopMotion(), animated: Bool = false, onButton: @escaping (HUDButton) -> Void = { _ in }) {
         self.card = card
+        self.motion = motion
         self.onButton = onButton
-        _shown = State(initialValue: !animated)
+        _henUp = State(initialValue: !animated)
+        _bubbleUp = State(initialValue: !animated)
     }
 
+    static let henWidth: CGFloat = 46
+
     var body: some View {
-        let up = shown || reduceMotion
-        HStack(spacing: 8) {
-            HenHead(mood: card.mood, width: 40)
-                .shadow(color: .black.opacity(scheme == .dark ? 0.55 : 0.2), radius: 5, y: 3)
-                .scaleEffect(up ? 1 : 0.35, anchor: .bottom)
-                .offset(y: up ? 0 : 8)
-                .opacity(up ? 1 : 0)
-            if card.stays {
-                ProgressView().controlSize(.small).opacity(up ? 1 : 0)
-            }
-            if let button = card.button {
-                Button { onButton(button) } label: {
-                    PluckButtonLabel(title: button.title, stretch: false)
+        let still = reduceMotion
+        let hen = (henUp || still) && !motion.leaving
+        let bubble = (bubbleUp || still) && !motion.leaving
+        HStack(alignment: .top, spacing: -3) {
+            HenCharacter(mood: card.mood, width: Self.henWidth)
+                .padding(.top, 14)
+                .scaleEffect(x: hen ? 1 : 0.5, y: hen ? 1 : 0.3, anchor: .bottom)
+                .offset(y: hen || still ? 0 : 10)
+                .opacity(hen ? 1 : 0)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(card.shout)
+                    .font(.system(size: 14, weight: .black))
+                    .tracking(-0.3)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 5)
+                    .padding(.bottom, 5 + 6)
+                    .padding(.leading, 6)
+                    .background(ShoutBubble().fill(Color(hex: 0xE5531A)))
+                    .scaleEffect(bubble ? 1 : 0.2, anchor: .bottomLeading)
+                    .rotationEffect(.degrees(bubble || still ? -5 : -18), anchor: .bottomLeading)
+                    .opacity(bubble ? 1 : 0)
+                if let button = card.button {
+                    Button { onButton(button) } label: {
+                        PluckButtonLabel(title: button.title, stretch: false)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 6)
+                    .opacity(bubble ? 1 : 0)
                 }
-                .buttonStyle(.plain)
-                .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.18), radius: 6, y: 3)
-                .opacity(up ? 1 : 0)
             }
         }
         .onAppear {
-            guard !shown else { return }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { shown = true }
+            guard !henUp else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.5)) { henUp = true }
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.45).delay(0.1)) { bubbleUp = true }
         }
         // With a button, its own title stays in what VoiceOver reads; the pop-up's announcement says the rest.
         .accessibilityElement(children: card.button == nil ? .ignore : .contain)
         .accessibilityLabel(card.eyebrow)
     }
+
+    /// How long the exit takes; the window goes when it's done.
+    static let exitDuration: TimeInterval = 0.2
 }
 
-/// The pop-up as its window shows it: the hen alone for successes and progress, the card (with room
+/// The pop-up as its window shows it: the shouting hen for successes and progress, the card (with room
 /// for its soft shadow) for problems.
 struct HUDWindowContent: View {
     @Environment(\.colorScheme) private var scheme
     var card: HUDCard
     /// Set by the live pop-up, a new value per pop-up so the hen pops up again; nil draws it at rest.
     var token: Int? = nil
+    /// The live pop-up's exit switch (see `HenPopMotion`).
+    var motion = HenPopMotion()
     var onButton: (HUDButton) -> Void = { _ in }
 
-    /// Space around the visible pop-up for its shadow.
-    static func room(for card: HUDCard) -> CGFloat { card.compact ? 12 : 28 }
+    /// Space around the visible pop-up: the card's soft shadow, or the hen's bounce.
+    static func room(for card: HUDCard) -> CGFloat { card.compact ? 16 : 28 }
 
     var body: some View {
         if card.compact {
-            HenPop(card: card, animated: token != nil, onButton: onButton)
+            HenPop(card: card, motion: motion, animated: token != nil, onButton: onButton)
                 .id(token ?? 0)
                 .padding(Self.room(for: card))
         } else {

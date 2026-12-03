@@ -18,7 +18,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var openAtLogin = false
     @Published var loginNeedsApproval = false
     @Published var showPopup = true
-    @Published var playSound = false
+    @Published var playSound = true
     @Published var fixTerminalCopies = true
 
     // Shortcuts

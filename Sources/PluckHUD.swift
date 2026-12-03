@@ -12,18 +12,22 @@ final class PluckHUD {
     private var generation = 0
     /// Changes when the hen should pop up again (see `HUDWindowContent.token`).
     private var popToken = 0
+    private var motion = HenPopMotion()
 
     var isShowingProgress: Bool { panel?.isVisible == true && card?.stays == true }
 
     /// `pointer` and `avoid` (the selection, if known) in Cocoa screen coordinates.
     func show(_ card: HUDCard, pointer: CGPoint = NSEvent.mouseLocation, avoid: CGRect? = nil) {
         // A progress pop-up updated in place (Reading… → table found) keeps its hen up; anything else pops a new one.
-        if !(card.stays && self.card?.stays == true && panel?.isVisible == true) { popToken += 1 }
+        if !(card.stays && self.card?.stays == true && panel?.isVisible == true) {
+            popToken += 1
+            motion = HenPopMotion()
+        }
         self.card = card
         generation += 1
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        let content = HUDWindowContent(card: card, token: popToken) { [weak self] button in
+        let content = HUDWindowContent(card: card, token: popToken, motion: motion) { [weak self] button in
             self?.hide()
             self?.onButton(button)
         }
@@ -71,9 +75,18 @@ final class PluckHUD {
         generation += 1
         let mine = generation
         guard let panel, panel.isVisible else { card = nil; return }
+        let wasCompact = card?.compact == true
         card = nil
         if !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             panel.orderOut(nil)
+            return
+        }
+        if wasCompact {
+            // The hen hops away and the bubble shrinks; then the (clear) window goes.
+            withAnimation(.easeIn(duration: HenPop.exitDuration)) { motion.leaving = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + HenPop.exitDuration + 0.03) { [weak self] in
+                if self?.generation == mine { panel.orderOut(nil) }
+            }
             return
         }
         NSAnimationContext.runAnimationGroup { context in
