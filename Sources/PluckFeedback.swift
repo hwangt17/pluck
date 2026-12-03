@@ -1,0 +1,262 @@
+import AppKit
+
+// What Pluck tells the user after a capture: which pop-up card to show, what the menu panel's
+// "last plucked" card says, and the General settings that switch the pop-up and sound. Pure
+// values and functions, so they can be tested without windows.
+
+/// The hen artwork in Resources/Brand.
+enum HenMood: String, CaseIterable {
+    case normal, happy, sleep, up
+    var headName: String { self == .normal ? "head" : "head-" + rawValue }
+    var henName: String { self == .normal ? "hen" : "hen-" + rawValue }
+}
+
+/// The capture tiles' art (two tilted squares with a white symbol).
+enum TileArt: String, CaseIterable {
+    case text, table, terminal, image, window, screen
+}
+
+/// What happened, in the terms the pop-up needs.
+enum PluckReport: Equatable {
+    /// Still working after `GlyphTimeline.readDelay`.
+    case reading(table: Bool)
+    /// `exact`: the app's own text (Accessibility). `codeLike`: read from pixels and looks like code
+    /// or terminal text, where l/1 and O/0 can swap.
+    case text(lines: Int, exact: Bool, codeLike: Bool, app: String?)
+    case table(rows: Int, columns: Int, markdown: Bool)
+    case image(width: Int, height: Int, app: String?)
+    case noText
+    case noScreenAccess
+    /// Copy Terminal Area Exactly without Accessibility.
+    case needsAccessibility
+    /// Exact terminal copy couldn't be verified; the read text can still be copied.
+    case exactUnavailable(reason: String)
+    /// Pasting from history fell back to the clipboard.
+    case copied(accessibilityOff: Bool)
+    case failed(String)
+}
+
+extension PluckReport {
+    /// The app the capture came from, when the report knows it.
+    var app: String? {
+        switch self {
+        case let .text(_, _, _, app), let .image(_, _, app): return app
+        default: return nil
+        }
+    }
+}
+
+enum HUDButton: Equatable {
+    case showText, fixScreenRecording, turnOnAccessibility, copyReadText
+
+    var title: String {
+        switch self {
+        case .showText: return "Show text"
+        case .fixScreenRecording: return "Fix it"
+        case .turnOnAccessibility: return "Turn on"
+        case .copyReadText: return "Copy read text"
+        }
+    }
+}
+
+struct HUDCard: Equatable {
+    enum Icon: Equatable {
+        case head(HenMood)
+        case glyph(GlyphState)
+        case tile(TileArt)
+    }
+    enum Tone: Equatable { case accent, warn, muted }
+
+    var icon: Icon
+    var eyebrow: String
+    var tone: Tone = .accent
+    var number: String?
+    var sub: String?
+    var button: HUDButton?
+    /// A success card: the "Show the Plucked pop-up" setting can turn it off. Problems always show.
+    var isSuccess = false
+    /// A progress card stays until the result replaces it.
+    var stays = false
+
+    /// 1.5 s; 4 s when there's a button to reach.
+    var duration: TimeInterval { button == nil ? 1.5 : 4 }
+
+    static func card(for report: PluckReport) -> HUDCard {
+        switch report {
+        case .reading(let table):
+            return HUDCard(icon: .glyph(.read), eyebrow: "Reading…", sub: table ? "Table found, getting cells" : nil, stays: true)
+        case let .text(lines, exact, codeLike, app):
+            let from = app.map { "From " + $0 }
+            if exact {
+                return HUDCard(icon: .head(.happy), eyebrow: "Plucked · ✓ exact", number: linesText(lines), sub: from, isSuccess: true)
+            }
+            if codeLike {
+                return HUDCard(icon: .head(.up), eyebrow: "From pixels · check it", tone: .warn, number: linesText(lines),
+                               sub: "Looks like code: l/1 and O/0 can swap", button: .showText, isSuccess: true)
+            }
+            return HUDCard(icon: .head(.happy), eyebrow: "Plucked", number: linesText(lines), sub: from, isSuccess: true)
+        case let .table(rows, columns, markdown):
+            return HUDCard(icon: .tile(.table), eyebrow: markdown ? "Table · Markdown" : "Table", number: "\(rows) × \(columns)",
+                           sub: markdown ? "Pastes as a Markdown table" : "Pastes as cells in Numbers and Notes", isSuccess: true)
+        case let .image(width, height, app):
+            return HUDCard(icon: .tile(.image), eyebrow: "Plucked · image", number: "\(width) × \(height)",
+                           sub: app.map { "From " + $0 }, isSuccess: true)
+        case .noText:
+            return HUDCard(icon: .head(.sleep), eyebrow: "Couldn’t find text", tone: .muted, number: "Try again",
+                           sub: "Drag a bit wider, or zoom in first")
+        case .noScreenAccess:
+            return HUDCard(icon: .head(.normal), eyebrow: "Pluck can’t see the screen", tone: .warn,
+                           sub: "Screen Recording is off", button: .fixScreenRecording)
+        case .needsAccessibility:
+            return HUDCard(icon: .head(.normal), eyebrow: "Exact text needs Accessibility", tone: .warn,
+                           sub: "Turn it on to copy terminal text exactly", button: .turnOnAccessibility)
+        case .exactUnavailable(let reason):
+            return HUDCard(icon: .head(.up), eyebrow: "Couldn’t copy it exactly", tone: .warn, sub: reason, button: .copyReadText)
+        case .copied(let accessibilityOff):
+            return HUDCard(icon: .tile(.text), eyebrow: "Copied", number: "Press ⌘V",
+                           sub: accessibilityOff ? "Pluck can paste for you with Accessibility" : "Pluck couldn’t paste into that app",
+                           button: accessibilityOff ? .turnOnAccessibility : nil)
+        case .failed(let message):
+            return HUDCard(icon: .head(.sleep), eyebrow: "Something went wrong", tone: .muted, sub: message)
+        }
+    }
+}
+
+func linesText(_ count: Int) -> String { count == 1 ? "1 line" : "\(count) lines" }
+
+/// Lines of copied text, not counting a trailing newline. Empty text has none.
+func lineCount(_ text: String) -> Int {
+    var lines = text.components(separatedBy: .newlines)
+    while lines.last?.isEmpty == true { lines.removeLast() }
+    return lines.count
+}
+
+/// Rows and columns of a TSV table (the widest row counts).
+func tableSize(tsv: String) -> (rows: Int, columns: Int) {
+    let rows = tsv.components(separatedBy: .newlines).filter { !$0.isEmpty }
+    return (rows.count, rows.map { $0.components(separatedBy: "\t").count }.max() ?? 0)
+}
+
+/// "Just now", "5 min ago", "2 h ago", "Yesterday 18:40", "28 Nov" (and "28 Nov 2025" in another year).
+func relativeTime(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+    let seconds = now.timeIntervalSince(date)
+    if seconds < 60 { return "Just now" }
+    if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+    if calendar.isDate(date, inSameDayAs: now) { return "\(Int(seconds / 3600)) h ago" }
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.locale = Locale(identifier: "en_GB")
+    if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
+        formatter.dateFormat = "HH:mm"
+        return "Yesterday " + formatter.string(from: date)
+    }
+    formatter.dateFormat = calendar.component(.year, from: date) == calendar.component(.year, from: now) ? "d MMM" : "d MMM yyyy"
+    return formatter.string(from: date)
+}
+
+/// Where the pop-up goes (Cocoa coordinates): by the pointer, below and to the right of it, so it
+/// doesn't sit on the selection the pointer just finished dragging. Tries the other corners when it
+/// would leave the screen or cover `avoid`, and is always kept on screen.
+func hudOrigin(size: CGSize, pointer: CGPoint, visible: CGRect, avoid: CGRect? = nil, gap: CGFloat = 14) -> CGPoint {
+    let candidates = [
+        CGPoint(x: pointer.x + gap, y: pointer.y - gap - size.height),  // below right
+        CGPoint(x: pointer.x - gap - size.width, y: pointer.y - gap - size.height),  // below left
+        CGPoint(x: pointer.x + gap, y: pointer.y + gap),  // above right
+        CGPoint(x: pointer.x - gap - size.width, y: pointer.y + gap)  // above left
+    ]
+    func fits(_ origin: CGPoint) -> Bool {
+        let frame = CGRect(origin: origin, size: size)
+        return visible.contains(frame) && !(avoid.map { frame.intersects($0) } ?? false)
+    }
+    func clamp(_ origin: CGPoint) -> CGPoint {
+        CGPoint(x: min(max(origin.x, visible.minX), visible.maxX - size.width),
+                y: min(max(origin.y, visible.minY), visible.maxY - size.height))
+    }
+    if let good = candidates.first(where: fits) { return good }
+    // Covering the selection beats leaving the screen.
+    if let onScreen = candidates.first(where: { visible.contains(CGRect(origin: $0, size: size)) }) { return onScreen }
+    return clamp(candidates[0])
+}
+
+/// A Quartz (top-left origin) global rect, as screencapture reports it, in Cocoa coordinates.
+func cocoaRect(fromQuartz rect: CGRect, primaryScreenHeight: CGFloat) -> CGRect {
+    CGRect(x: rect.minX, y: primaryScreenHeight - rect.maxY, width: rect.width, height: rect.height)
+}
+
+// MARK: - Last plucked
+
+/// What Pluck knows about its own last capture; history entries don't record where they came from.
+struct LastPluck: Equatable {
+    /// The history entry it became (ClipEntry.key), so the panel only uses this for that entry.
+    var entryKey: String
+    var app: String?
+    /// Exact app text or read from pixels; nil when that doesn't apply (images).
+    var exact: Bool?
+}
+
+/// The panel's "last plucked" card.
+struct LastCard: Equatable {
+    enum Badge: Equatable { case exact, pixels }
+    var eyebrow: String
+    var detail: String
+    var preview: String
+    var badge: Badge?
+    var canPaste: Bool
+
+    static func make(entry: ClipEntry, pluck: LastPluck?, now: Date, calendar: Calendar = .current) -> LastCard {
+        let mine = pluck?.entryKey == entry.key ? pluck : nil
+        var eyebrow = relativeTime(entry.date, now: now, calendar: calendar)
+        if let app = mine?.app { eyebrow += " · " + app }
+        var detail: String
+        switch entry.kind {
+        case .text: detail = entry.isTable ? "Table" : "Text · " + linesText(max(1, lineCount(entry.preview)))
+        case .image: detail = "Image"
+        case .files:
+            let count = entry.preview.components(separatedBy: .newlines).filter { !$0.isEmpty }.count
+            detail = count > 1 ? "\(count) files" : "File"
+        case .tooBig: detail = "Too big to keep"
+        }
+        var badge: Badge?
+        if let exact = mine?.exact {
+            detail += exact ? " · exact" : " · from pixels"
+            badge = exact ? .exact : .pixels
+        }
+        let preview = entry.kind == .tooBig ? "This copy was too big to keep, so it can’t be pasted again." : String(entry.preview.prefix(300))
+        return LastCard(eyebrow: eyebrow, detail: detail, preview: preview, badge: badge, canPaste: entry.kind != .tooBig)
+    }
+}
+
+/// Copies saved today (for the panel's History row).
+func todayCount(_ entries: [ClipEntry], now: Date, calendar: Calendar = .current) -> Int {
+    entries.filter { calendar.isDate($0.date, inSameDayAs: now) }.count
+}
+
+// MARK: - General settings
+
+/// General settings, in UserDefaults so the Settings window (part B) binds to the same keys.
+final class GeneralSettings {
+    enum Key {
+        static let showPluckedPopup = "showPluckedPopup"
+        static let playSound = "playSound"
+    }
+
+    static let standard = GeneralSettings()
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// The success pop-up after a capture. On unless turned off. Problem pop-ups always show.
+    var showPluckedPopup: Bool {
+        get { defaults.object(forKey: Key.showPluckedPopup) == nil ? true : defaults.bool(forKey: Key.showPluckedPopup) }
+        set { defaults.set(newValue, forKey: Key.showPluckedPopup) }
+    }
+
+    /// A soft sound on a successful capture. Off unless turned on.
+    var playSound: Bool {
+        get { defaults.bool(forKey: Key.playSound) }
+        set { defaults.set(newValue, forKey: Key.playSound) }
+    }
+}

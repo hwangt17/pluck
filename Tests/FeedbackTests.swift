@@ -1,0 +1,170 @@
+import AppKit
+
+// Pop-up card choice, panel text, relative times, pop-up placement and the General settings.
+// No windows, no pasteboard, no real defaults.
+
+@main enum FeedbackTests {
+    static func main() {
+        cards()
+        counting()
+        times()
+        placement()
+        lastCard()
+        settings()
+        print("Feedback tests passed")
+    }
+
+    static func cards() {
+        let exact = HUDCard.card(for: .text(lines: 4, exact: true, codeLike: false, app: "Safari"))
+        precondition(exact.eyebrow == "Plucked · ✓ exact" && exact.number == "4 lines" && exact.sub == "From Safari")
+        precondition(exact.icon == .head(.happy) && exact.button == nil && exact.isSuccess && exact.duration == 1.5)
+
+        // Exact text is trusted even when it looks like code.
+        precondition(HUDCard.card(for: .text(lines: 2, exact: true, codeLike: true, app: nil)).button == nil)
+        precondition(HUDCard.card(for: .text(lines: 1, exact: true, codeLike: false, app: nil)).sub == nil)
+
+        let pixels = HUDCard.card(for: .text(lines: 12, exact: false, codeLike: true, app: "Terminal"))
+        precondition(pixels.eyebrow == "From pixels · check it" && pixels.tone == .warn && pixels.number == "12 lines")
+        precondition(pixels.button == .showText && pixels.duration == 4 && pixels.isSuccess)
+
+        let prose = HUDCard.card(for: .text(lines: 1, exact: false, codeLike: false, app: "Preview"))
+        precondition(prose.eyebrow == "Plucked" && prose.number == "1 line" && prose.button == nil)
+
+        let table = HUDCard.card(for: .table(rows: 5, columns: 3, markdown: false))
+        precondition(table.eyebrow == "Table" && table.number == "5 × 3" && table.sub == "Pastes as cells in Numbers and Notes")
+        precondition(table.icon == .tile(.table))
+        precondition(HUDCard.card(for: .table(rows: 2, columns: 2, markdown: true)).eyebrow == "Table · Markdown")
+
+        let none = HUDCard.card(for: .noText)
+        precondition(none.eyebrow == "Couldn’t find text" && none.number == "Try again" && !none.isSuccess && none.tone == .muted)
+
+        let screen = HUDCard.card(for: .noScreenAccess)
+        precondition(screen.button == .fixScreenRecording && screen.sub == "Screen Recording is off" && !screen.isSuccess)
+        precondition(screen.button?.title == "Fix it")
+
+        let copied = HUDCard.card(for: .copied(accessibilityOff: true))
+        precondition(copied.number == "Press ⌘V" && copied.button == .turnOnAccessibility && copied.button?.title == "Turn on")
+        precondition(!copied.isSuccess, "the paste fallback always shows")
+        precondition(HUDCard.card(for: .copied(accessibilityOff: false)).button == nil)
+
+        let reading = HUDCard.card(for: .reading(table: true))
+        precondition(reading.stays && reading.sub == "Table found, getting cells" && reading.icon == .glyph(.read))
+        precondition(HUDCard.card(for: .reading(table: false)).sub == nil)
+
+        precondition(HUDCard.card(for: .exactUnavailable(reason: "x")).button == .copyReadText)
+        precondition(HUDCard.card(for: .needsAccessibility).button == .turnOnAccessibility)
+        precondition(HUDCard.card(for: .image(width: 10, height: 20, app: nil)).number == "10 × 20")
+
+        precondition(PluckReport.text(lines: 1, exact: true, codeLike: false, app: "Notes").app == "Notes")
+        precondition(PluckReport.image(width: 1, height: 1, app: "Safari").app == "Safari")
+        precondition(PluckReport.noText.app == nil)
+    }
+
+    static func counting() {
+        precondition(lineCount("") == 0)
+        precondition(lineCount("one") == 1)
+        precondition(lineCount("one\ntwo\n") == 2, "a trailing newline isn't a line")
+        precondition(lineCount("one\n\nthree") == 3, "blank lines inside count")
+        precondition(lineCount("a\r\nb") == 2 || lineCount("a\r\nb") == 3)
+        let size = tableSize(tsv: "a\tb\tc\n1\t2\n3\t4\t5\n")
+        precondition(size.rows == 3 && size.columns == 3)
+        precondition(tableSize(tsv: "").rows == 0 && tableSize(tsv: "").columns == 0)
+        precondition(linesText(1) == "1 line" && linesText(0) == "0 lines")
+    }
+
+    static func times() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 13, minute: 5))!
+        func ago(_ seconds: TimeInterval) -> String { relativeTime(now.addingTimeInterval(-seconds), now: now, calendar: calendar) }
+        precondition(ago(0) == "Just now" && ago(59) == "Just now")
+        precondition(ago(60) == "1 min ago" && ago(14 * 60 + 30) == "14 min ago")
+        precondition(ago(3600) == "1 h ago" && ago(2 * 3600 + 59 * 60) == "2 h ago")
+        precondition(ago(13 * 3600) == "13 h ago", "00:05 is still today")
+        let yesterday = calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 18, minute: 40))!
+        precondition(relativeTime(yesterday, now: now, calendar: calendar) == "Yesterday 18:40")
+        let late = calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 23, minute: 50))!
+        precondition(relativeTime(late, now: now, calendar: calendar) == "Yesterday 23:50", "over an hour but not today")
+        let older = calendar.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9))!
+        precondition(relativeTime(older, now: now, calendar: calendar) == "28 Nov")
+        let lastYear = calendar.date(from: DateComponents(year: 2025, month: 11, day: 28, hour: 9))!
+        precondition(relativeTime(lastYear, now: now, calendar: calendar) == "28 Nov 2025")
+        // A clock set back: treat a future date as now.
+        precondition(ago(-30) == "Just now")
+    }
+
+    static func placement() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let size = CGSize(width: 250, height: 90)
+        // Room everywhere: below right of the pointer.
+        let origin = hudOrigin(size: size, pointer: CGPoint(x: 600, y: 500), visible: screen)
+        precondition(origin == CGPoint(x: 614, y: 396))
+        // Right edge: flips left.
+        let right = hudOrigin(size: size, pointer: CGPoint(x: 1400, y: 500), visible: screen)
+        precondition(right.x == 1400 - 14 - 250 && right.y == 396)
+        // Bottom edge: flips above.
+        let bottom = hudOrigin(size: size, pointer: CGPoint(x: 600, y: 40), visible: screen)
+        precondition(bottom == CGPoint(x: 614, y: 54))
+        // The selection below and right of the pointer (dragged up-left): go where it isn't.
+        let selection = CGRect(x: 590, y: 300, width: 400, height: 210)
+        let avoided = hudOrigin(size: size, pointer: CGPoint(x: 600, y: 500), visible: screen, avoid: selection)
+        precondition(!CGRect(origin: avoided, size: size).intersects(selection))
+        precondition(screen.contains(CGRect(origin: avoided, size: size)))
+        // Nowhere fits: stays on screen.
+        let tiny = CGRect(x: 0, y: 0, width: 300, height: 100)
+        let clamped = hudOrigin(size: size, pointer: CGPoint(x: 150, y: 50), visible: tiny)
+        precondition(tiny.contains(CGRect(origin: clamped, size: size)))
+        // Second screen to the left of the main one (negative x).
+        let left = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let onLeft = hudOrigin(size: size, pointer: CGPoint(x: -20, y: 600), visible: left)
+        precondition(left.contains(CGRect(origin: onLeft, size: size)))
+
+        let quartz = CGRect(x: 100, y: 50, width: 200, height: 80)
+        precondition(cocoaRect(fromQuartz: quartz, primaryScreenHeight: 900) == CGRect(x: 100, y: 770, width: 200, height: 80))
+    }
+
+    static func lastCard() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let text = "The quarterly report\nNorth\nSouth\nWest"
+        let entry = ClipEntry(date: now.addingTimeInterval(-10), kind: .text, preview: text, key: "k1", byteCount: 10,
+                              types: [["public.utf8-plain-text"]], inlineItems: nil)
+        let mine = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "k1", app: "Safari", exact: true), now: now)
+        precondition(mine.eyebrow == "Just now · Safari" && mine.detail == "Text · 4 lines · exact" && mine.badge == .exact)
+        precondition(mine.canPaste && mine.preview == text)
+        let pixels = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "k1", app: nil, exact: false), now: now)
+        precondition(pixels.eyebrow == "Just now" && pixels.detail == "Text · 4 lines · from pixels" && pixels.badge == .pixels)
+        // Someone else's copy since: no app, no exactness.
+        let other = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "older", app: "Safari", exact: true), now: now)
+        precondition(other.eyebrow == "Just now" && other.detail == "Text · 4 lines" && other.badge == nil)
+        let image = ClipEntry(date: now.addingTimeInterval(-600), kind: .image, preview: "Image", key: "k2", byteCount: 10,
+                              types: [["public.png"]], inlineItems: nil)
+        let imageCard = LastCard.make(entry: image, pluck: LastPluck(entryKey: "k2", app: "Safari", exact: nil), now: now)
+        precondition(imageCard.eyebrow == "10 min ago · Safari" && imageCard.detail == "Image" && imageCard.badge == nil)
+        let big = ClipStore.placeholder(types: ["public.png"], size: 1 << 30, date: now)
+        precondition(!LastCard.make(entry: big, pluck: nil, now: now).canPaste)
+        let table = ClipEntry(date: now, kind: .text, preview: "a b", key: "k3", byteCount: 3,
+                              types: [["public.utf8-plain-text", tabularType.rawValue]], inlineItems: nil)
+        precondition(LastCard.make(entry: table, pluck: nil, now: now).detail == "Table")
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let noon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 12))!
+        let entries = [noon, noon.addingTimeInterval(-3600 * 11), noon.addingTimeInterval(-3600 * 13)].map {
+            ClipEntry(date: $0, kind: .text, preview: "x", key: UUID().uuidString, byteCount: 1, types: [], inlineItems: nil)
+        }
+        precondition(todayCount(entries, now: noon, calendar: calendar) == 2)
+    }
+
+    static func settings() {
+        let suite = "PluckFeedbackTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let general = GeneralSettings(defaults: defaults)
+        precondition(general.showPluckedPopup, "the pop-up is on by default")
+        precondition(!general.playSound, "the sound is off by default")
+        general.showPluckedPopup = false
+        general.playSound = true
+        let reread = GeneralSettings(defaults: defaults)
+        precondition(!reread.showPluckedPopup && reread.playSound)
+    }
+}

@@ -41,6 +41,9 @@ private final class HistoryPanel: NSPanel {
 @main
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     static func main() {
+        // Developer mode (PNG renders with sample data). Before anything touches history, settings,
+        // hot keys or a running Pluck.
+        if ScreenRenderer.handle(CommandLine.arguments) { exit(0) }
         let application = NSApplication.shared
         // One Pluck at a time (LSMultipleInstancesProhibited covers launches through Launch Services;
         // this covers running the executable directly). Hand over to the running copy and quit.
@@ -109,16 +112,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     private var markdownButton: NSButton?
     private var historyTable: NSTableView?
     private var shownEntries: [ClipEntry] = []
+    private let general = GeneralSettings.standard
+    private var glyph: GlyphAnimator!
+    private let hud = PluckHUD()
+    private let menuPanel = MenuPanelController()
+    private let textCheck = TextCheckWindow()
+    /// The right-click menu. Attached to the status item only while it's open, so a left click opens the panel.
+    private var statusMenu: NSMenu!
+    /// The app that was in front when the panel opened: where its Paste goes.
+    private var panelTarget: NSRunningApplication?
+    /// Pluck's own last capture, for the panel's "last plucked" card.
+    private var lastPluck: LastPluck?
+    /// The text behind the pop-up's Show text and Copy read text buttons.
+    private var hudText: String?
+    private var readingCard: DispatchWorkItem?
+    private var readingTable = false
+    /// Where the pointer and the selection were when the selection ended, for placing the pop-up.
+    private var capturePointer: CGPoint?
+    private var captureSelection: CGRect?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.hiddenMainMenu()
         if !historyPaused { store.start() }
         setupMenu()
+        setupFeedback()
         registerHotKeys()
         NotificationCenter.default.addObserver(forName: .pluckShortcutsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.registerHotKeys()
         }
+        // Screen Recording can be switched off in System Settings at any time; look again whenever apps change.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshScreenAccess()
+        }
+        refreshScreenAccess()
+    }
+
+    private func setupFeedback() {
+        hud.onButton = { [weak self] button in self?.hudButtonPressed(button) }
+        textCheck.onCopy = { [weak self] text in
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            self?.copyToClipboard(item)
+        }
+        menuPanel.onReturn = { [weak self] in self?.pasteLast() }
+        menuPanel.onSettings = { [weak self] in self?.openSettings() }
+    }
+
+    /// The menu bar hen's badge when Pluck can't capture the screen.
+    private func refreshScreenAccess() {
+        let missing = !CGPreflightScreenCaptureAccess()
+        if glyph.timeline.screenAccessMissing != missing { glyph.update { $0.screenAccessMissing = missing } }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -152,9 +196,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     private func setupMenu() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Pluck")
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.toolTip = "Pluck"
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        glyph = GlyphAnimator(button: statusItem.button)
+        glyph.update { $0.historyPaused = historyPaused }
         let menu = NSMenu()
         addItem("Copy Text or Table", action: #selector(captureText), for: .copyText, to: menu)
         addItem("Capture Table", action: #selector(captureTable), for: .captureTable, to: menu)
@@ -181,7 +229,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         addItem("About Pluck", action: #selector(aboutPluck), key: "", to: menu)
         addItem("Quit Pluck", action: #selector(quit), key: "q", to: menu)
         menu.delegate = self
-        statusItem.menu = menu
+        statusMenu = menu
+    }
+
+    // MARK: Status item: panel on a left click, the plain menu on a right click
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            showStatusMenu()
+        } else {
+            togglePanel()
+        }
+    }
+
+    private func showStatusMenu() {
+        menuPanel.close()
+        statusItem.menu = statusMenu
+        statusItem.button?.performClick(nil) // opens the menu in its native place, with the highlight
+        statusItem.menu = nil
+    }
+
+    private func togglePanel() {
+        if menuPanel.isVisible { menuPanel.close(); return }
+        let front = NSWorkspace.shared.frontmostApplication
+        panelTarget = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        refreshScreenAccess()
+        if !historyPaused { store.captureNow() }
+        menuPanel.toggle(model: panelModel(), actions: panelActions(), under: statusItem.button)
+    }
+
+    private func panelModel() -> PanelModel {
+        let now = Date()
+        let keys = hotKeyCenter.registeredCombos.mapValues(\.display)
+        return PanelModel(historyPaused: historyPaused, screenAccess: CGPreflightScreenCaptureAccess(),
+                          last: store.entries.first.map { LastCard.make(entry: $0, pluck: lastPluck, now: now) },
+                          historyCount: store.entries.count, todayCount: todayCount(store.entries, now: now), keys: keys)
+    }
+
+    private func panelActions() -> PanelActions {
+        PanelActions(
+            paste: { [weak self] in self?.pasteLast() },
+            copyAgain: { [weak self] in
+                guard let self, let entry = self.store.entries.first else { return }
+                self.menuPanel.close()
+                _ = self.restore(entry)
+            },
+            capture: { [weak self] action in
+                guard let self else { return }
+                self.menuPanel.close()
+                // Let the panel leave the screen before a capture starts.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if action == .copyTerminal {
+                        // The tile reads exactly when it can, from pixels otherwise.
+                        self.capture(as: AXIsProcessTrusted() ? .exactTerminal : .terminal)
+                    } else {
+                        self.perform(action)
+                    }
+                }
+            },
+            openHistory: { [weak self] in
+                self?.menuPanel.close()
+                self?.showHistory()
+            },
+            openSettings: { [weak self] in self?.openSettings() },
+            togglePause: { [weak self] in
+                guard let self else { return }
+                self.toggleHistory()
+                self.menuPanel.update(model: self.panelModel(), actions: self.panelActions())
+            },
+            fixAccess: { [weak self] in
+                self?.menuPanel.close()
+                self?.fixPermission(.screenRecording)
+            })
+    }
+
+    /// The panel's Paste (and ↩): the newest history entry, into the app that was in front.
+    private func pasteLast() {
+        guard let entry = store.entries.first else { NSSound.beep(); return }
+        menuPanel.close()
+        guard restore(entry) else { return }
+        paste(into: panelTarget)
+    }
+
+    /// TODO(part B): open the Settings window. Until it exists, ⌘, and the panel's Settings show the
+    /// plain menu, which has Open at Login, Pause and Clear History.
+    private func openSettings() {
+        showStatusMenu()
     }
 
     /// The login item can also change in System Settings, so read it each time the menu opens.
@@ -272,52 +406,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         var settingsURL: URL? {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (self == .screenRecording ? "Privacy_ScreenCapture" : "Privacy_Accessibility"))
         }
-        var title: String { self == .screenRecording ? "Allow Pluck to capture the screen" : "Allow Pluck to read original text" }
-        var text: String {
-            let pane = self == .screenRecording ? "Screen & System Audio Recording" : "Accessibility"
-            let use = self == .screenRecording ? "Pluck needs Screen Recording to capture what you select."
-                : "Pluck needs Accessibility to read the original text behind a capture and to paste for you."
-            return use + " Turn Pluck on in System Settings → Privacy & Security → \(pane).\n\nIf Pluck is already on there, select it, remove it with –, and add it again."
-        }
     }
 
     /// The first time, only macOS asks (its own prompt; Pluck shows nothing on top of it). After
-    /// that macOS stays silent, so Pluck shows one alert that opens the right Privacy pane.
+    /// that macOS stays silent, so Pluck shows a pop-up by the pointer whose button opens the right
+    /// Privacy pane.
     private func requestPermission(_ permission: Permission) {
+        if askSystem(permission) { return }
+        showCard(.card(for: permission == .screenRecording ? .noScreenAccess : .needsAccessibility))
+    }
+
+    /// Shows macOS's own prompt if Pluck never asked; returns false when it already did.
+    private func askSystem(_ permission: Permission) -> Bool {
         let defaults = UserDefaults.standard
-        if !defaults.bool(forKey: permission.askedKey) {
-            defaults.set(true, forKey: permission.askedKey)
-            switch permission {
-            case .screenRecording: _ = CGRequestScreenCaptureAccess()
-            case .accessibility:
-                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-                _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            }
-            return
+        guard !defaults.bool(forKey: permission.askedKey) else { return false }
+        defaults.set(true, forKey: permission.askedKey)
+        switch permission {
+        case .screenRecording: _ = CGRequestScreenCaptureAccess()
+        case .accessibility:
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
         }
-        if showAlert(permission.title, permission.text, buttons: ["Open System Settings", "Cancel"]) == 0,
-           let url = permission.settingsURL {
-            NSWorkspace.shared.open(url)
+        return true
+    }
+
+    /// A Fix it / Turn on button: macOS's prompt the first time, the Privacy pane after that.
+    private func fixPermission(_ permission: Permission) {
+        if askSystem(permission) { return }
+        if let url = permission.settingsURL { NSWorkspace.shared.open(url) }
+    }
+
+    private func hudButtonPressed(_ button: HUDButton) {
+        switch button {
+        case .showText: textCheck.show(hudText ?? "")
+        case .fixScreenRecording: fixPermission(.screenRecording)
+        case .turnOnAccessibility: fixPermission(.accessibility)
+        case .copyReadText:
+            let item = NSPasteboardItem()
+            item.setString(hudText ?? "", forType: .string)
+            copyToClipboard(item)
         }
     }
 
+    /// Shows a pop-up by the pointer (by the last selection, after a capture). Success cards follow
+    /// the "Show the Plucked pop-up" setting; problems always show.
+    private func showCard(_ card: HUDCard) {
+        if card.isSuccess && !general.showPluckedPopup { hud.hide(); return }
+        hud.show(card, pointer: capturePointer ?? NSEvent.mouseLocation, avoid: captureSelection)
+    }
+
     private func capture(as kind: CaptureKind) {
-        guard !busy else { NSSound.beep(); return }
+        // A second press while Pluck is still selecting or reading is ignored, quietly.
+        guard !busy else { return }
+        capturePointer = nil
+        captureSelection = nil
         if kind == .exactTerminal && !AXIsProcessTrusted() {
             requestPermission(.accessibility)
             return
         }
         guard CGPreflightScreenCaptureAccess() else {
+            refreshScreenAccess()
             requestPermission(.screenRecording)
             return
         }
-        // Read the pointer's screen now, on the main thread, before the capture starts.
+        menuPanel.close()
+        hud.hide(animated: false)
+        // Read the pointer's screen and the front app now, on the main thread, before the capture starts.
         let region = kind == .fullScreen ? screenRectUnderPointer() : nil
+        let front = NSWorkspace.shared.frontmostApplication
+        let app = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front?.localizedName
         busy = true
+        readingTable = kind == .table || kind == .markdown
+        if kind != .fullScreen { glyph.update { $0.beginSelecting() } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let outcome = self.performCapture(kind, region: region)
+            let outcome = self.performCapture(kind, region: region, app: app) { stage in
+                DispatchQueue.main.async { self.captureStageChanged(stage) }
+            }
             DispatchQueue.main.async { self.finishCapture(outcome) }
+        }
+    }
+
+    private enum CaptureStage {
+        /// The selection is done (Quartz rect, when macOS reports it) and Pluck is reading it.
+        case reading(selection: CGRect?)
+        /// Reading a table's cells, the slow part.
+        case table
+    }
+
+    private func captureStageChanged(_ stage: CaptureStage) {
+        switch stage {
+        case .reading(let selection):
+            capturePointer = NSEvent.mouseLocation
+            let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+            captureSelection = selection.map { cocoaRect(fromQuartz: $0, primaryScreenHeight: primaryHeight) }
+            glyph.update { $0.beginWorking(at: Date()) }
+            // "Reading…" only when the work takes a while.
+            readingCard?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.busy, self.general.showPluckedPopup else { return }
+                self.showCard(.card(for: .reading(table: self.readingTable)))
+            }
+            readingCard = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + GlyphTimeline.readDelay, execute: work)
+        case .table:
+            readingTable = true
+            if hud.isShowingProgress { showCard(.card(for: .reading(table: true))) }
         }
     }
 
@@ -328,14 +522,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     private enum CaptureOutcome {
-        case copied(NSPasteboardItem)
+        /// `text`: what the pop-up's Show text shows. `exact`: app text (true), pixels (false), n/a (nil).
+        case copied(NSPasteboardItem, report: PluckReport, text: String?, exact: Bool?)
         case cancelled
         case exactCopyFailed(ExactCopyFailure)
         case failed(Error)
     }
 
-    /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does.
-    private func performCapture(_ kind: CaptureKind, region: CGRect?) -> CaptureOutcome {
+    /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does. `stage` reports
+    /// progress (from this thread).
+    private func performCapture(_ kind: CaptureKind, region: CGRect?, app: String?, stage: (CaptureStage) -> Void) -> CaptureOutcome {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: url) }
         do {
@@ -357,14 +553,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             // screencapture may return success without creating a file when selection is cancelled.
             guard FileManager.default.fileExists(atPath: url.path) else { return .cancelled }
             guard process.terminationStatus == 0 else { throw CaptureError.failed }
+            stage(.reading(selection: captureRectangle(at: url)))
             if kind == .image || kind == .window || kind == .fullScreen {
                 let data = try Data(contentsOf: url)
                 let item = NSPasteboardItem()
                 guard item.setData(data, forType: .png) else { throw CaptureError.failed }
-                return .copied(item)
+                let size = CGImageSourceCreateWithData(data as CFData, nil)
+                    .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+                let width = (size?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+                let height = (size?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+                return .copied(item, report: .image(width: width, height: height, app: app), text: nil, exact: nil)
             }
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
-            return .copied(try textItem(from: image, at: url, kind: kind))
+            let result = try textItem(from: image, at: url, kind: kind) { stage(.table) }
+            let text = result.item.string(forType: .string) ?? ""
+            let report: PluckReport
+            if let tsv = result.tableTSV {
+                let size = tableSize(tsv: tsv)
+                report = .table(rows: size.rows, columns: size.columns, markdown: kind == .markdown)
+            } else {
+                report = .text(lines: lineCount(text), exact: result.exact, codeLike: result.codeLike, app: app)
+            }
+            return .copied(result.item, report: report, text: text, exact: result.exact)
         } catch let error as ExactCopyFailure {
             return .exactCopyFailed(error)
         } catch {
@@ -372,34 +582,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         }
     }
 
-    /// On the main thread. `busy` stays set while a capture's own alert is up (so a second capture
-    /// can't start under it) and is always cleared when this returns.
+    /// On the main thread. Always clears `busy`; results and problems show as a pop-up by the pointer.
     private func finishCapture(_ outcome: CaptureOutcome) {
-        defer { busy = false }
+        defer {
+            busy = false
+            refreshScreenAccess()
+        }
+        readingCard?.cancel()
+        readingCard = nil
+        var success = false
         switch outcome {
-        case .copied(let item):
-            copyToClipboard(item)
+        case let .copied(item, report, text, exact):
+            guard copyToClipboard(item) else { break }
+            success = true
+            if !historyPaused, let newest = store.entries.first {
+                lastPluck = LastPluck(entryKey: newest.key, app: report.app, exact: exact)
+            }
+            hudText = text
+            if general.playSound { NSSound(named: "Pop")?.play() }
+            showCard(.card(for: report))
         case .cancelled:
+            // Esc: nothing to say, unless the capture failed for want of Screen Recording.
+            hud.hide()
             if !CGPreflightScreenCaptureAccess() { requestPermission(.screenRecording) }
         case .exactCopyFailed(let error):
-            let choice = showAlert("Exact copy unavailable",
-                                   error.reason + "\n\nFor exact text, select it in the source app and press ⌘C. Or copy the text recognized from this capture.",
-                                   buttons: ["Cancel", "Copy Recognized Text"])
-            if choice == 1 {
-                let item = NSPasteboardItem()
-                item.setString(error.recognized, forType: .string)
-                copyToClipboard(item)
-            }
+            hudText = error.recognized
+            showCard(.card(for: .exactUnavailable(reason: error.reason)))
         case .failed(let error):
-            showError("Capture failed: \(error.localizedDescription)")
+            showCard(.card(for: error is RecognitionError ? .noText : .failed(error.localizedDescription)))
         }
+        glyph.update { $0.finish(success: success, at: Date()) }
     }
 
-    private func copyToClipboard(_ item: NSPasteboardItem) {
+    @discardableResult
+    private func copyToClipboard(_ item: NSPasteboardItem) -> Bool {
         let board = NSPasteboard.general
         board.clearContents()
-        guard board.writeObjects([item]) else { showError("Could not write the capture to the clipboard."); return }
+        guard board.writeObjects([item]) else {
+            showCard(.card(for: .failed("Pluck couldn’t write to the clipboard.")))
+            return false
+        }
         if !historyPaused { store.captureNow() }
+        return true
     }
 
     private struct ExactCopyFailure: Error {
@@ -407,7 +631,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         let recognized: String
     }
 
-    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind) throws -> NSPasteboardItem {
+    private struct TextCapture {
+        let item: NSPasteboardItem
+        /// The app's own text (Accessibility), not a reading of the pixels.
+        let exact: Bool
+        /// Read from pixels and preformatted (code or terminal), where l/1 and O/0 can swap.
+        var codeLike = false
+        /// The table that was copied (as cells or as Markdown).
+        var tableTSV: String?
+    }
+
+    /// `onTable` runs (on this thread) when Pluck starts reading a table's cells.
+    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind, onTable: () -> Void) throws -> TextCapture {
         var lineBoxes: [CGRect] = []
         var wordBoxes: [CGRect] = []
         let recordLines: ([CGRect]) -> Void = { lineBoxes = $0 }
@@ -425,7 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                   isIsolatedSymbolRun(raw), selectionIsUnchanged(image, in: rect) else {
                 throw RecognitionError.noText
             }
-            return native
+            return TextCapture(item: native, exact: true)
         }
         let tableRequested = kind == .table || kind == .markdown
         let textOrTable = tableRequested || kind == .text
@@ -451,13 +686,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                       retry.string(forType: .string) == value, selectionIsUnchanged(image, in: rect) else {
                     throw failure("The selected screen region could not be matched to the original screenshot. Try leaving the cursor or live output outside the selection.")
                 }
-                return retry
+                return TextCapture(item: retry, exact: true)
             }
-            return native
+            return TextCapture(item: native, exact: true)
         }
         var table = optical.string(forType: tabularType)
         var verifiedGrid = false
         var nativeText: NSPasteboardItem?
+        if textOrTable, tableRequested || table != nil { onTable() }
         if AXIsProcessTrusted(), let rect = captureRectangle(at: url) {
             let anchors = screenLines(lineBoxes, in: rect)
             if textOrTable, tableRequested || table != nil,
@@ -480,13 +716,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                     guard let value = markdownTable(from: table) else { throw CaptureError.invalidTable }
                     let item = NSPasteboardItem()
                     item.setString(value, forType: .string)
-                    return item
+                    return TextCapture(item: item, exact: verifiedGrid, tableTSV: table)
                 }
-                return tablePasteItem(tsv: table)
+                return TextCapture(item: tablePasteItem(tsv: table), exact: verifiedGrid, tableTSV: table)
             }
         }
-        if let nativeText { return nativeText }
-        return optical
+        if let nativeText { return TextCapture(item: nativeText, exact: true) }
+        let preformatted = optical.data(forType: .html).map { String(decoding: $0, as: UTF8.self).contains("<body><pre>") } ?? false
+        return TextCapture(item: optical, exact: false, codeLike: kind == .terminal || preformatted)
     }
 
     private enum CaptureError: LocalizedError {
@@ -643,8 +880,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
         guard restore(shownEntries[row]) else { return }
         historyWindow?.orderOut(nil)
+        paste(into: previousApp)
+    }
+
+    /// Brings `app` to the front and presses ⌘V in it once it's there. Without Accessibility, or
+    /// without an app to go back to, the copy stays on the clipboard and a pop-up says so.
+    private func paste(into target: NSRunningApplication?) {
         // No app to go back to (it quit, or Pluck itself was in front): just say it's copied.
-        guard let app = previousApp, !app.isTerminated else { showCopiedMessage(); return }
+        guard let app = target, !app.isTerminated else { showCopiedMessage(); return }
         app.activate(options: [])
         guard AXIsProcessTrusted() else { showCopiedMessage(); return }
         let clipboardVersion = NSPasteboard.general.changeCount
@@ -674,19 +917,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     private func showCopiedMessage() {
-        if AXIsProcessTrusted() {
-            showAlert("Copied — press ⌘V", "Pluck couldn't paste into your app, so paste it yourself with ⌘V.")
-        } else if showAlert("Copied — press ⌘V", "To have Pluck paste for you, allow it in System Settings → Privacy & Security → Accessibility.",
-                            buttons: ["OK", "Open System Settings"]) == 1,
-                  let url = Permission.accessibility.settingsURL {
-            NSWorkspace.shared.open(url)
-        }
+        capturePointer = nil
+        captureSelection = nil
+        showCard(.card(for: .copied(accessibilityOff: !AXIsProcessTrusted())))
     }
     @objc private func toggleHistory() {
         historyPaused.toggle()
         UserDefaults.standard.set(historyPaused, forKey: "historyPaused")
         if historyPaused { store.stop() } else { store.start() }
         pauseItem?.title = historyPaused ? "Resume History" : "Pause History"
+        glyph.update { $0.historyPaused = historyPaused }
     }
     private func restore(_ entry: ClipEntry) -> Bool {
         if entry.kind == .tooBig {
