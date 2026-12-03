@@ -39,7 +39,7 @@ private final class HistoryPanel: NSPanel {
 }
 
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     static func main() {
         let application = NSApplication.shared
         // One Pluck at a time (LSMultipleInstancesProhibited covers launches through Launch Services;
@@ -88,6 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         set { settings.historyPaused = newValue }
     }
     private var pauseItem: NSMenuItem?
+    private var loginItem: NSMenuItem?
+    private let launchAtLogin = LaunchAtLogin.standard
     private var statusItem: NSStatusItem!
     private let shortcuts = ShortcutSettings.standard
     private lazy var hotKeyCenter = HotKeyCenter(registrar: CarbonHotKeyRegistrar { [weak self] action in self?.perform(action) })
@@ -166,9 +168,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         menu.addItem(pause)
         pauseItem = pause
         addItem("Clear History", action: #selector(clearHistory), key: "", to: menu)
+        addItem("Open at Login", action: #selector(toggleOpenAtLogin), key: "", to: menu)
+        loginItem = menu.items.last
         addItem("About Pluck", action: #selector(aboutPluck), key: "", to: menu)
         addItem("Quit Pluck", action: #selector(quit), key: "q", to: menu)
+        menu.delegate = self
         statusItem.menu = menu
+    }
+
+    /// The login item can also change in System Settings, so read it each time the menu opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        loginItem?.state = launchAtLogin.isEnabled ? .on : .off
+    }
+
+    @objc private func toggleOpenAtLogin() {
+        do {
+            try launchAtLogin.setEnabled(!launchAtLogin.isEnabled)
+            if launchAtLogin.state == .needsApproval {
+                if showAlert("Allow Pluck to open at login", "Turn Pluck on in System Settings → General → Login Items.",
+                             buttons: ["Open System Settings", "Cancel"]) == 0 { launchAtLogin.openSystemSettings() }
+            }
+        } catch {
+            showError("Could not change Open at Login: \(error.localizedDescription)")
+        }
     }
 
     @objc private func aboutPluck() {
@@ -229,94 +251,143 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
 
     @objc private func enableOriginalText() {
         if AXIsProcessTrusted() {
-            let alert = NSAlert()
-            alert.messageText = "Original text access is enabled"
-            alert.informativeText = "Pluck checks for original text whenever you capture a text area."
-            alert.runModal()
+            showAlert("Original text access is enabled", "Pluck checks for original text whenever you capture a text area.")
         } else {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                NSWorkspace.shared.open(url)
+            requestPermission(.accessibility)
+        }
+    }
+
+    private enum Permission {
+        case screenRecording, accessibility
+
+        var askedKey: String { self == .screenRecording ? "askedScreenRecording" : "askedAccessibility" }
+        var settingsURL: URL? {
+            URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (self == .screenRecording ? "Privacy_ScreenCapture" : "Privacy_Accessibility"))
+        }
+        var title: String { self == .screenRecording ? "Allow Pluck to capture the screen" : "Allow Pluck to read original text" }
+        var text: String {
+            let pane = self == .screenRecording ? "Screen & System Audio Recording" : "Accessibility"
+            let use = self == .screenRecording ? "Pluck needs Screen Recording to capture what you select."
+                : "Pluck needs Accessibility to read the original text behind a capture and to paste for you."
+            return use + " Turn Pluck on in System Settings → Privacy & Security → \(pane).\n\nIf Pluck is already on there, select it, remove it with –, and add it again."
+        }
+    }
+
+    /// The first time, only macOS asks (its own prompt; Pluck shows nothing on top of it). After
+    /// that macOS stays silent, so Pluck shows one alert that opens the right Privacy pane.
+    private func requestPermission(_ permission: Permission) {
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: permission.askedKey) {
+            defaults.set(true, forKey: permission.askedKey)
+            switch permission {
+            case .screenRecording: _ = CGRequestScreenCaptureAccess()
+            case .accessibility:
+                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+                _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
             }
+            return
+        }
+        if showAlert(permission.title, permission.text, buttons: ["Open System Settings", "Cancel"]) == 0,
+           let url = permission.settingsURL {
+            NSWorkspace.shared.open(url)
         }
     }
 
     private func capture(as kind: CaptureKind) {
         guard !busy else { NSSound.beep(); return }
         if kind == .exactTerminal && !AXIsProcessTrusted() {
-            enableOriginalText()
+            requestPermission(.accessibility)
             return
         }
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            showError("Screen recording permission is needed to capture the screen. Enable Pluck in System Settings → Privacy & Security → Screen & System Audio Recording.")
+        guard CGPreflightScreenCaptureAccess() else {
+            requestPermission(.screenRecording)
             return
         }
+        // Read the pointer's screen now, on the main thread, before the capture starts.
+        let region = kind == .fullScreen ? screenRectUnderPointer() : nil
         busy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.performCapture(kind)
+            guard let self else { return }
+            let outcome = self.performCapture(kind, region: region)
+            DispatchQueue.main.async { self.finishCapture(outcome) }
         }
     }
 
-    private func performCapture(_ kind: CaptureKind) {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
-            defer { try? FileManager.default.removeItem(at: url) }
-            do {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                let mode: [String]
-                switch kind {
-                case .window: mode = ["-i", "-w"]
-                case .fullScreen: mode = ["-m"]
-                default: mode = ["-i"]
-                }
-                process.arguments = mode + ["-x", "-t", "png", url.path]
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                try process.run()
-                process.waitUntilExit()
-                // screencapture may return success without creating a file when selection is cancelled.
-                guard FileManager.default.fileExists(atPath: url.path) else {
-                    DispatchQueue.main.async { [weak self] in
-                        self?.busy = false
-                        if !CGPreflightScreenCaptureAccess() { self?.showError("Screen recording permission is needed to capture the screen. Enable Pluck in System Settings → Privacy & Security → Screen & System Audio Recording.") }
-                    }
-                    return
-                }
-                guard process.terminationStatus == 0 else { throw CaptureError.failed }
-                let item: NSPasteboardItem
-                if kind == .image || kind == .window || kind == .fullScreen {
-                    let data = try Data(contentsOf: url)
-                    item = NSPasteboardItem()
-                    guard item.setData(data, forType: .png) else { throw CaptureError.failed }
-                } else {
-                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
-                    item = try textItem(from: image, at: url, kind: kind)
-                }
-                DispatchQueue.main.async { [weak self] in
-                    self?.finishCopy(item)
-                }
-            } catch let error as ExactCopyFailure {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    let alert = NSAlert()
-                    alert.messageText = "Exact copy unavailable"
-                    alert.informativeText = error.reason + "\n\nFor exact text, select it in the source app and press ⌘C. Or copy the text recognized from this capture."
-                    alert.addButton(withTitle: "Cancel")
-                    alert.addButton(withTitle: "Copy Recognized Text")
-                    if alert.runModal() == .alertSecondButtonReturn {
-                        let item = NSPasteboardItem()
-                        item.setString(error.recognized, forType: .string)
-                        self.finishCopy(item)
-                    } else { self.busy = false }
-                }
-            } catch {
-                DispatchQueue.main.async { [weak self] in self?.busy = false; self?.showError("Capture failed: \(error.localizedDescription)") }
-            }
+    /// The display under the mouse pointer, in the top-left global points screencapture -R takes.
+    private func screenRectUnderPointer() -> CGRect? {
+        let screens = NSScreen.screens.map(\.frame)
+        return screenCaptureRect(containing: NSEvent.mouseLocation, screenFrames: screens)
     }
 
-    private func finishCopy(_ item: NSPasteboardItem) {
+    private enum CaptureOutcome {
+        case copied(NSPasteboardItem)
+        case cancelled
+        case exactCopyFailed(ExactCopyFailure)
+        case failed(Error)
+    }
+
+    /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does.
+    private func performCapture(_ kind: CaptureKind, region: CGRect?) -> CaptureOutcome {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            let mode: [String]
+            switch kind {
+            case .window: mode = ["-i", "-w"]
+            case .fullScreen:
+                // -m is always the main display; -R picks the one under the pointer.
+                mode = region.map { ["-R" + [$0.minX, $0.minY, $0.width, $0.height].map { String(Int($0)) }.joined(separator: ",")] } ?? ["-m"]
+            default: mode = ["-i"]
+            }
+            process.arguments = mode + ["-x", "-t", "png", url.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            // screencapture may return success without creating a file when selection is cancelled.
+            guard FileManager.default.fileExists(atPath: url.path) else { return .cancelled }
+            guard process.terminationStatus == 0 else { throw CaptureError.failed }
+            if kind == .image || kind == .window || kind == .fullScreen {
+                let data = try Data(contentsOf: url)
+                let item = NSPasteboardItem()
+                guard item.setData(data, forType: .png) else { throw CaptureError.failed }
+                return .copied(item)
+            }
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
+            return .copied(try textItem(from: image, at: url, kind: kind))
+        } catch let error as ExactCopyFailure {
+            return .exactCopyFailed(error)
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    /// On the main thread. `busy` stays set while a capture's own alert is up (so a second capture
+    /// can't start under it) and is always cleared when this returns.
+    private func finishCapture(_ outcome: CaptureOutcome) {
         defer { busy = false }
+        switch outcome {
+        case .copied(let item):
+            copyToClipboard(item)
+        case .cancelled:
+            if !CGPreflightScreenCaptureAccess() { requestPermission(.screenRecording) }
+        case .exactCopyFailed(let error):
+            let choice = showAlert("Exact copy unavailable",
+                                   error.reason + "\n\nFor exact text, select it in the source app and press ⌘C. Or copy the text recognized from this capture.",
+                                   buttons: ["Cancel", "Copy Recognized Text"])
+            if choice == 1 {
+                let item = NSPasteboardItem()
+                item.setString(error.recognized, forType: .string)
+                copyToClipboard(item)
+            }
+        case .failed(let error):
+            showError("Capture failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func copyToClipboard(_ item: NSPasteboardItem) {
         let board = NSPasteboard.general
         board.clearContents()
         guard board.writeObjects([item]) else { showError("Could not write the capture to the clipboard."); return }
@@ -564,31 +635,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
         guard restore(shownEntries[row]) else { return }
         historyWindow?.orderOut(nil)
-        guard let app = previousApp, !app.isTerminated else { showManualPasteMessage(); return }
+        // No app to go back to (it quit, or Pluck itself was in front): just say it's copied.
+        guard let app = previousApp, !app.isTerminated else { showCopiedMessage(); return }
         app.activate(options: [])
-        guard AXIsProcessTrusted() else { showManualPasteMessage(); return }
+        guard AXIsProcessTrusted() else { showCopiedMessage(); return }
         let clipboardVersion = NSPasteboard.general.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+        // Paste as soon as the app is in front, rather than after a fixed delay; give up after 1.5 s.
+        let deadline = Date().addingTimeInterval(1.5)
+        func attempt() {
             guard NSPasteboard.general.changeCount == clipboardVersion else { return }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-                  let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-                  let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { self?.showManualPasteMessage(); return }
+            guard !app.isTerminated else { showCopiedMessage(); return }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+                if Date() < deadline {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { attempt() }
+                } else {
+                    showCopiedMessage()
+                }
+                return
+            }
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
+                showCopiedMessage(); return
+            }
             down.flags = .maskCommand
             up.flags = .maskCommand
             down.postToPid(app.processIdentifier)
             up.postToPid(app.processIdentifier)
         }
+        attempt()
     }
-    private func showManualPasteMessage() {
-        let alert = NSAlert()
-        alert.messageText = "Copied to clipboard"
-        alert.informativeText = "Press ⌘V in your app to paste. To paste automatically, allow Pluck in System Settings → Privacy & Security → Accessibility."
-        alert.addButton(withTitle: "OK")
-        if !AXIsProcessTrusted() {
-            alert.addButton(withTitle: "Open Accessibility Settings")
-        }
-        if alert.runModal() == .alertSecondButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+
+    private func showCopiedMessage() {
+        if AXIsProcessTrusted() {
+            showAlert("Copied — press ⌘V", "Pluck couldn't paste into your app, so paste it yourself with ⌘V.")
+        } else if showAlert("Copied — press ⌘V", "To have Pluck paste for you, allow it in System Settings → Privacy & Security → Accessibility.",
+                            buttons: ["OK", "Open System Settings"]) == 1,
+                  let url = Permission.accessibility.settingsURL {
             NSWorkspace.shared.open(url)
         }
     }
@@ -612,22 +694,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         reloadHistory(selecting: row)
     }
     @objc private func clearHistory() {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = "Clear clipboard history?"
-        alert.informativeText = "This removes every saved copy, including images. It can't be undone."
-        alert.addButton(withTitle: "Clear History")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard showAlert("Clear clipboard history?", "This removes every saved copy, including images. It can't be undone.",
+                        buttons: ["Clear History", "Cancel"]) == 0 else { return }
         store.clear()
         reloadHistory()
     }
     @objc private func quit() { NSApp.terminate(nil) }
     private func showError(_ message: String) {
+        showAlert("Pluck", message, style: .warning)
+    }
+
+    /// Every alert goes through here. Pluck is an accessory app, so without activating first the
+    /// alert opens behind the front app and looks like a hang. Returns the index of the button chosen.
+    @discardableResult
+    private func showAlert(_ title: String, _ text: String, style: NSAlert.Style = .informational, buttons: [String] = ["OK"]) -> Int {
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Pluck"
-        alert.informativeText = message
-        alert.runModal()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = text
+        for button in buttons { alert.addButton(withTitle: button) }
+        return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     }
 }
