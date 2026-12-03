@@ -1,6 +1,6 @@
 import AppKit
 
-// Run: swiftc -swift-version 5 Sources/Recognition.swift Tests/RecognitionTests.swift -o /tmp/screencopy-recognition-tests && /tmp/screencopy-recognition-tests
+// Run: ./test.sh
 @main
 struct RecognitionTests {
     static func image(_ rows: [(CGFloat, CGFloat, String)], monospaced: Bool = false, dark: Bool = false, size: CGFloat = 26) -> CGImage {
@@ -60,10 +60,13 @@ struct RecognitionTests {
         let unevenText = text(try recognizeCapture(uneven, asTable: false))
         print("uneven prose: \(unevenText)")
         check(!unevenText.contains("\t"), "unaligned gaps classified as a two-row table")
+        // Two columns are too often `Key:   value` pairs; only Copy Table makes them a table.
         let table = image([(30, 440, "Name"), (400, 440, "Count"), (30, 405, "Apple"), (400, 405, "12")])
-        let automatic = text(try recognizeCapture(table, asTable: false))
-        print("two-row table: \(automatic)")
-        check(automatic.contains("Name\tCount") && automatic.contains("Apple\t12"), "automatic two-row table")
+        let automatic = try recognizeCapture(table, asTable: false)
+        print("two-column text: \(text(automatic))")
+        check(automatic.string(forType: .init("public.tab-separated-values-text")) == nil && !text(automatic).contains("\t"), "two columns auto-tabled")
+        let explicit = text(try recognizeCapture(table, asTable: true))
+        check(explicit.contains("Name\tCount") && explicit.contains("Apple\t12"), "explicit two-column table")
         let blank = image([(30, 440, "Name"), (400, 440, "Count"), (750, 440, "Status"), (30, 405, "Apple"), (750, 405, "Ready"), (30, 370, "Orange"), (400, 370, "24"), (750, 370, "Done")])
         let cells = text(try recognizeCapture(blank, asTable: true))
         print("blank cell: \(cells)")
@@ -98,6 +101,88 @@ struct RecognitionTests {
             let result = text(try recognizeTerminalCapture(capture))
             check(result == commands.joined(separator: "\n"), "independent command lines: " + result)
         }
+        try codeAndTerminal()
         print("Recognition tests passed")
+    }
+
+    static func render(_ lines: [String], mono: Bool = true, size: CGFloat = 14, width: CGFloat = 1000, scale: CGFloat) -> CGImage {
+        let height = CGFloat(lines.count) * size * 1.45 + 40
+        let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        let font = mono ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
+        for (index, line) in lines.enumerated() {
+            (line as NSString).draw(at: NSPoint(x: 16, y: height - 20 - CGFloat(index + 1) * size * 1.45),
+                                    withAttributes: [.font: font, .foregroundColor: NSColor.black])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()!
+    }
+
+    static func exact(_ expected: [String], _ actual: String, _ label: String) {
+        let wanted = expected.joined(separator: "\n")
+        if actual != wanted {
+            let a = wanted.components(separatedBy: "\n"), b = actual.components(separatedBy: "\n")
+            for index in 0..<max(a.count, b.count) where (index < a.count ? a[index] : nil) != (index < b.count ? b[index] : nil) {
+                print("  expected: \((index < a.count ? a[index] : "<none>").debugDescription)\n  actual:   \((index < b.count ? b[index] : "<none>").debugDescription)")
+            }
+            fatalError(label)
+        }
+    }
+
+    // Synthetic SF Mono renders at 1x and 2x of cases that used to be corrupted.
+    static func codeAndTerminal() throws {
+        let shell = ["$ ls -la ~/code", "$ git log --oneline -n 5", "$ grep -rn \"TODO\" src/ | wc -l",
+                     "$ curl -fsSL https://example.com/install.sh | sh"]
+        let python = ["def main(argv):", "    for item in argv[1:]:", "        if item:", "            continue", "    return 1"]
+        for scale: CGFloat in [1, 2] {
+            for (name, lines) in [("shell", shell), ("python", python)] {
+                let capture = render(lines, scale: scale)
+                // At 2x Vision drops the spaces and an L inside `curl -fsSL` (`$ curl-fsSlhttps://…`); only the prompt and pipe spaces come back.
+                let checked = name == "shell" && scale == 2 ? 3 : lines.count
+                func head(_ value: String) -> String { value.components(separatedBy: "\n").prefix(checked).joined(separator: "\n") }
+                exact(Array(lines.prefix(checked)), head(text(try recognizeTerminalCapture(capture))), "terminal \(name) \(scale)x")
+                let item = try recognizeCapture(capture, asTable: false)
+                exact(Array(lines.prefix(checked)), head(text(item)), "text \(name) \(scale)x")
+                // Kept spacing must survive rich paste too.
+                let html = String(data: item.data(forType: .html) ?? Data(), encoding: .utf8) ?? ""
+                check(html.contains("<pre>") && (name != "python" || html.contains("    for item")), "text-mode code HTML is preformatted")
+                let rtf = item.data(forType: .rtf).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
+                check((rtf?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.isFixedPitch == true, "text-mode code RTF is monospaced")
+            }
+            // ls -l and `Key:   value` keep their spacing instead of becoming tables.
+            let listing = ["-rw-r--r--  1 devops  staff   1560 Dec  3 11:44 MarkdownTable.swift",
+                           "-rw-r--r--  1 devops  staff   9971 Dec  3 12:12 NativeTable.swift",
+                           "drwxr-xr-x  3 devops  staff     96 Dec  3 10:46 Tools"]
+            for lines in [listing, ["Name:      Pluck", "Version:   0.1", "Bundle:    local.screencopy.app"]] {
+                let item = try recognizeCapture(render(lines, scale: scale), asTable: false)
+                check(item.string(forType: .init("public.tab-separated-values-text")) == nil && !text(item).contains("\t"),
+                      "aligned text auto-tabled at \(scale)x: \(text(item))")
+                check(text(item).components(separatedBy: "\n").count == lines.count, "aligned rows kept at \(scale)x")
+            }
+            // Rows with a right-aligned number column in a wide, loose selection:
+            // these returned no text or vertical CJK, or folded into one line.
+            for count in [10, 15] {
+                let rows = (0..<count).map { index -> String in
+                    let number = String(index * 113)
+                    return "Product number \(index)".padding(toLength: 28, withPad: " ", startingAt: 0)
+                        + String(repeating: " ", count: 10 - number.count) + number + "   " + (index % 2 == 0 ? "Ready" : "Pending")
+                }
+                let capture = render(rows, width: 1280, scale: scale)
+                for result in [text(try recognizeTerminalCapture(capture)), text(try recognizeCapture(capture, asTable: false))] {
+                    let lines = result.components(separatedBy: "\n").filter { !$0.isEmpty }
+                    check(lines.count == count, "\(count) rows at \(scale)x gave \(lines.count) lines")
+                    check((0..<count).allSatisfy { result.contains(String($0 * 113)) }, "numbers kept at \(scale)x")
+                    check(!result.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }, "no CJK garbage at \(scale)x")
+                }
+            }
+            // Prose in a proportional font still wraps and keeps paragraphs.
+            let prose = text(try recognizeCapture(render(["This is a wrapped sentence that continues", "on the next line with repeated repeated words.", "", "A separate paragraph follows."], mono: false, size: 16, width: 700, scale: scale), asTable: false))
+            exact(["This is a wrapped sentence that continues on the next line with repeated repeated words.", "", "A separate paragraph follows."], prose, "prose \(scale)x")
+        }
     }
 }

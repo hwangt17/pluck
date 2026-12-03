@@ -3,8 +3,19 @@ import CoreImage
 import Vision
 
 private struct OCRWord {
+    var text: String
+    let box: CGRect
+    // The observation the word came from and its character offset there. Words
+    // from one observation give a character pitch that box padding cannot skew.
+    var reading = 0
+    var column = 0
+}
+
+// One recognized observation in normalized coordinates of the full capture.
+private struct Reading {
     let text: String
     let box: CGRect
+    let words: [OCRWord]
 }
 
 private struct OCRLine {
@@ -29,11 +40,16 @@ private func isHangul(_ ch: Character) -> Bool {
     ch.unicodeScalars.contains { (0xAC00...0xD7A3).contains($0.value) }
 }
 
-private func recognizedLines(in image: CGImage, languageCorrection: Bool = true) throws -> [OCRLine] {
+private func textRequest(languageCorrection: Bool) -> VNRecognizeTextRequest {
     let request = VNRecognizeTextRequest()
     request.automaticallyDetectsLanguage = true
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = languageCorrection
+    return request
+}
+
+private func visionReadings(in image: CGImage, languageCorrection: Bool) throws -> [Reading] {
+    let request = textRequest(languageCorrection: languageCorrection)
     try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
 
     var observations = request.results ?? []
@@ -47,10 +63,7 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
         if let enlarged = context.makeImage() {
-            let retry = VNRecognizeTextRequest()
-            retry.recognitionLevel = .accurate
-            retry.automaticallyDetectsLanguage = true
-            retry.usesLanguageCorrection = languageCorrection
+            let retry = textRequest(languageCorrection: languageCorrection)
             if (try? VNImageRequestHandler(cgImage: enlarged).perform([retry])) != nil {
                 for extra in retry.results ?? [] {
                     guard let reading = extra.topCandidates(1).first else { continue }
@@ -82,7 +95,7 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
         let korean = (corrected.results ?? []).filter(containsKorean)
         // Replace only matching Korean observations, retaining code and English
         // observations from the uncorrected pass in mixed captures.
-        let merged = observations.map { original in
+        observations = observations.map { original in
             guard containsKorean(original) else { return original }
             let box = original.boundingBox
             let area = box.width * box.height
@@ -96,51 +109,128 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
                 return intersection / area > 0.7 && intersection / otherArea > 0.7
             } ?? original
         }
-        return try assembleLines(merged, image: image)
     }
-    return try assembleLines(observations, image: image)
+    return try observations.compactMap(reading)
 }
 
-private func assembleLines(_ observations: [VNRecognizedTextObservation], image: CGImage) throws -> [OCRLine] {
+private func reading(_ observation: VNRecognizedTextObservation) throws -> Reading? {
+    guard let candidate = observation.topCandidates(1).first else { return nil }
+    let text = candidate.string
+    let line = observation.boundingBox
+    let fullRange = NSRange(text.startIndex..., in: text)
+    var words: [OCRWord] = []
+    for match in try NSRegularExpression(pattern: "\\S+").matches(in: text, range: fullRange) {
+        guard let range = Range(match.range, in: text) else { continue }
+        // Vision reports word positions in the same normalized image coordinates
+        // as the observation. Estimate missing positions to preserve source order.
+        let measured = (try? candidate.boundingBox(for: range))?.boundingBox
+        let box: CGRect
+        if let measured, !measured.isEmpty, measured != line || match.range == fullRange {
+            box = measured
+        } else {
+            let unit = line.width / CGFloat(fullRange.length)
+            box = CGRect(x: line.minX + CGFloat(match.range.location) * unit, y: line.minY,
+                         width: CGFloat(match.range.length) * unit, height: line.height)
+        }
+        words.append(OCRWord(text: String(text[range]), box: box,
+                             column: text.distance(from: text.startIndex, to: range.lowerBound)))
+    }
+    return Reading(text: text, box: line, words: words)
+}
+
+// Vision occasionally reads a sparse capture as one tall column of vertical
+// CJK glyphs. Real horizontal text of several characters is wider than tall.
+private func isVertical(_ reading: Reading, in image: CGImage) -> Bool {
+    reading.text.filter { !$0.isWhitespace }.count >= 3
+        && reading.box.height * CGFloat(image.height) > reading.box.width * CGFloat(image.width) * 2
+}
+
+// Pixel bounds (top-left origin) of everything that differs from the border color.
+private func inkBounds(_ image: CGImage) -> CGRect? {
+    let scale = min(1, 1200 / CGFloat(max(image.width, image.height, 1)))
+    let width = max(1, Int(CGFloat(image.width) * scale)), height = max(1, Int(CGFloat(image.height) * scale))
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+          let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    context.interpolationQuality = .medium
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    var histogram = [Int](repeating: 0, count: 256)
+    for x in 0..<width { histogram[Int(pixels[x])] += 1; histogram[Int(pixels[(height - 1) * width + x])] += 1 }
+    for y in 0..<height { histogram[Int(pixels[y * width])] += 1; histogram[Int(pixels[y * width + width - 1])] += 1 }
+    let background = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 255
+    var minX = width, minY = height, maxX = -1, maxY = -1
+    for y in 0..<height {
+        for x in 0..<width where abs(Int(pixels[y * width + x]) - background) > 48 {
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+        }
+    }
+    guard maxX >= minX, maxY >= minY else { return nil }
+    let margin = 12 * scale
+    let bounds = CGRect(x: CGFloat(minX) - margin, y: CGFloat(minY) - margin,
+                        width: CGFloat(maxX - minX + 1) + 2 * margin, height: CGFloat(maxY - minY + 1) + 2 * margin)
+        .applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)).integral
+    return bounds.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+}
+
+private func readingScore(_ readings: [Reading]) -> Int {
+    readings.reduce(0) { $0 + $1.text.filter { $0.isLetter || $0.isNumber }.count }
+}
+
+private func recognizedLines(in image: CGImage, languageCorrection: Bool = true) throws -> [OCRLine] {
+    var readings = try visionReadings(in: image, languageCorrection: languageCorrection)
+    // Vision can return nothing, a vertical CJK column, or only part of a wide
+    // capture whose text sits in a narrow strip. Reading the inked area alone
+    // avoids that, so retry on a crop when the first result looks unreliable.
+    if let ink = inkBounds(image), ink.width * ink.height < 0.8 * CGFloat(image.width * image.height) {
+        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let normalizedInk = CGRect(x: ink.minX / full.width, y: 1 - ink.maxY / full.height,
+                                   width: ink.width / full.width, height: ink.height / full.height)
+        let covered = readings.filter { !isVertical($0, in: image) }.reduce(CGRect.null) { $0.union($1.box) }
+        let coverage = covered.isNull ? 0 : covered.intersection(normalizedInk).width * covered.intersection(normalizedInk).height
+            / max(normalizedInk.width * normalizedInk.height, 0.000001)
+        if readings.isEmpty || readings.contains(where: { isVertical($0, in: image) }) || coverage < 0.6,
+           let cropped = image.cropping(to: ink) {
+            func place(_ box: CGRect) -> CGRect {
+                CGRect(x: normalizedInk.minX + box.minX * normalizedInk.width, y: normalizedInk.minY + box.minY * normalizedInk.height,
+                       width: box.width * normalizedInk.width, height: box.height * normalizedInk.height)
+            }
+            let retry = try visionReadings(in: cropped, languageCorrection: languageCorrection).map { reading in
+                Reading(text: reading.text, box: place(reading.box), words: reading.words.map {
+                    OCRWord(text: $0.text, box: place($0.box), column: $0.column)
+                })
+            }
+            let usable = { (list: [Reading]) in list.filter { !isVertical($0, in: image) } }
+            if readingScore(usable(retry)) > readingScore(usable(readings)) { readings = retry }
+        }
+    }
+    return try assembleLines(readings.filter { !isVertical($0, in: image) })
+}
+
+private func assembleLines(_ readings: [Reading]) throws -> [OCRLine] {
     var words: [OCRWord] = []
     // Vision can return the same region more than once. Suppress only nearly
-    // coincident observations; spatially separate repetitions remain intact.
-    let candidates = observations.filter { $0.topCandidates(1).first != nil }.sorted {
-        let a = $0.boundingBox, b = $1.boundingBox
+    // coincident observations of a similar height, so one oversized box can
+    // never hide the separate lines it happens to cover.
+    let candidates = readings.enumerated().sorted {
+        let a = $0.element.box, b = $1.element.box
         return a.width * a.height > b.width * b.height
     }
-    var accepted: [VNRecognizedTextObservation] = []
-    for observation in candidates {
-        let box = observation.boundingBox
+    var accepted: [CGRect] = []
+    for (index, reading) in candidates {
+        let box = reading.box
         let area = box.width * box.height
         guard area > 0 else { continue }
         let overlaps = accepted.contains { other in
-            let intersection = box.intersection(other.boundingBox)
-            guard !intersection.isNull else { return false }
+            let intersection = box.intersection(other)
+            guard !intersection.isNull, other.height <= box.height * 1.5 else { return false }
             return intersection.width * intersection.height / area > 0.85
         }
-        if !overlaps { accepted.append(observation) }
-    }
-    let regex = try NSRegularExpression(pattern: "\\S+")
-    for observation in accepted {
-        guard let candidate = observation.topCandidates(1).first else { continue }
-        let text = candidate.string
-        let fullRange = NSRange(text.startIndex..., in: text)
-        for match in regex.matches(in: text, range: fullRange) {
-            guard let range = Range(match.range, in: text) else { continue }
-            // Vision reports word positions in the same normalized image coordinates
-            // as the observation. Estimate missing positions to preserve source order.
-            let line = observation.boundingBox
-            let measured = (try? candidate.boundingBox(for: range))?.boundingBox
-            let box: CGRect
-            if let measured, !measured.isEmpty, measured != line || match.range == fullRange {
-                box = measured
-            } else {
-                let unit = line.width / CGFloat(fullRange.length)
-                box = CGRect(x: line.minX + CGFloat(match.range.location) * unit, y: line.minY,
-                             width: CGFloat(match.range.length) * unit, height: line.height)
-            }
-            words.append(OCRWord(text: String(text[range]), box: box))
+        guard !overlaps else { continue }
+        accepted.append(box)
+        words += reading.words.map { word in
+            var word = word
+            word.reading = index
+            return word
         }
     }
     words.sort { $0.box.midY > $1.box.midY }
@@ -158,6 +248,8 @@ private func assembleLines(_ observations: [VNRecognizedTextObservation], image:
     lines.sort { $0.box.midY > $1.box.midY }
     for index in lines.indices {
         lines[index].words.sort { $0.box.minX < $1.box.minX }
+        let corrected = correctCommandTokens(lines[index].words.map(\.text))
+        for (word, text) in corrected.enumerated() { lines[index].words[word].text = text }
     }
     guard !lines.isEmpty else { throw RecognitionError.noText }
     return lines
@@ -174,6 +266,17 @@ private func looksLikeCommand(_ text: String) -> Bool {
                                              options: .regularExpression) != nil
 }
 
+private func isCodeLine(_ text: String) -> Bool {
+    looksLikeCommand(text) || text.range(of: #"(^([$>#%]|//|\+ |git |npm |sudo |cd |ls |echo |export |let |var |def |func |return |import |class |if |for |while )|[{};=]|\w\([^)]*\))"#, options: .regularExpression) != nil
+}
+
+private func hasColumnGap(_ line: OCRLine) -> Bool {
+    let widths = line.words.map { $0.box.width / CGFloat(max($0.text.count, 1)) }.sorted()
+    guard widths.count > 1 else { return false }
+    let unit = widths[widths.count / 2]
+    return zip(line.words, line.words.dropFirst()).contains { $1.box.minX - $0.box.maxX > unit * 2 }
+}
+
 // Screenshots have no soft-wrap metadata. Use the previous row's spare width
 // and the following word's width to distinguish likely wraps from hard returns.
 private func wrappedRows(_ lines: [OCRLine]) -> Set<Int> {
@@ -184,7 +287,7 @@ private func wrappedRows(_ lines: [OCRLine]) -> Set<Int> {
     for (index, line) in lines.enumerated() {
         let text = line.words.map(\.text).joined(separator: " ")
         let fence = text.hasPrefix("```") || text.hasPrefix("~~~")
-        let code = fenced || fence || looksLikeCommand(text) || text.range(of: #"(^([$>#%]|//|\+ |git |npm |sudo |cd |ls |echo |export |let |var |def |func |return |import |class |if |for |while )|[{};=]|\w\([^)]*\))"#, options: .regularExpression) != nil
+        let code = fenced || fence || isCodeLine(text)
         if fence { fenced.toggle() }
         defer { previousWasCode = code }
         guard index > 0, !code, !previousWasCode, let first = line.words.first else { continue }
@@ -193,7 +296,8 @@ private func wrappedRows(_ lines: [OCRLine]) -> Set<Int> {
         let unit = max(0.0001, first.box.width / CGFloat(max(1, first.text.count)))
         let startsItem = text.range(of: #"^(?:[-*•●❯]|\d+[.)])(?:\s|$)"#, options: .regularExpression) != nil
         let inset = line.box.minX - previous.box.minX
-        guard !startsItem, abs(inset) <= unit * 1.5,
+        // Aligned columns (a right-aligned number, `Key:   value`) are rows, not wraps.
+        guard !startsItem, abs(inset) <= unit * 1.5, !hasColumnGap(line), !hasColumnGap(previous),
               previous.words.count >= 3,
               previousText.last.map({ !".!?:。！？：".contains($0) }) == true,
               rightEdge - previous.box.maxX < min(first.box.width, unit * 10) + unit * 1.5,
@@ -202,6 +306,176 @@ private func wrappedRows(_ lines: [OCRLine]) -> Set<Int> {
         joined.insert(index)
     }
     return joined
+}
+
+private struct Grid {
+    let origin: CGFloat
+    let charWidth: CGFloat
+    // Vision pads each word box by about the same amount at any word length.
+    let padding: CGFloat
+}
+
+// Robust (Theil-Sen) fit of box width against character count: the slope is
+// the character pitch and the intercept the box padding. Width divided by
+// length overstates the pitch (4 spaces became 3), and Vision collapses runs of
+// spaces inside an observation, so neither ratios nor word positions are reliable.
+private func gridMetrics(_ lines: [OCRLine]) -> Grid {
+    let words = lines.flatMap(\.words)
+    let origin = words.map { $0.box.minX }.min() ?? 0
+    // Single glyphs get a minimum box size, so they say little about the pitch.
+    let samples = words.filter { $0.text.count >= 2 && $0.text.allSatisfy(\.isASCII) }
+        .prefix(300).map { (CGFloat($0.text.count), $0.box.width) }
+    var slopes: [CGFloat] = []
+    for (i, a) in samples.enumerated() {
+        for b in samples[(i + 1)...] where abs(b.0 - a.0) >= 2 {
+            slopes.append((b.1 - a.1) / (b.0 - a.0))
+        }
+    }
+    slopes = slopes.filter { $0 > 0 }.sorted()
+    if slopes.count >= 3 {
+        var pitch = slopes[slopes.count / 2]
+        var start = origin
+        // On a character grid every word starts a whole number of cells from
+        // the others. Refine the pitch near the width estimate (far from its
+        // harmonics) by maximizing that phase agreement, then snap the origin.
+        let starts = words.filter { $0.text.allSatisfy(\.isASCII) }.map { Double($0.box.minX) }
+        func coherence(_ cell: Double) -> (Double, Double) {
+            let re = starts.reduce(0) { $0 + cos(2 * .pi * $1 / cell) }, im = starts.reduce(0) { $0 + sin(2 * .pi * $1 / cell) }
+            return ((re * re + im * im).squareRoot() / Double(starts.count), atan2(im, re))
+        }
+        if starts.count >= 8 {
+            var best = (Double(pitch), coherence(Double(pitch)))
+            for step in -120...120 {
+                let cell = Double(pitch) * (1 + Double(step) / 1000)
+                let score = coherence(cell)
+                if score.0 > best.1.0 { best = (cell, score) }
+            }
+            if best.1.0 >= 0.6 {
+                pitch = CGFloat(best.0)
+                let phase = best.1.1 / (2 * .pi) * best.0
+                start = CGFloat(phase + ((Double(origin) - phase) / best.0).rounded() * best.0)
+            }
+        }
+        let intercepts = samples.map { $0.1 - pitch * $0.0 }.sorted()
+        return Grid(origin: start, charWidth: pitch, padding: max(0, intercepts[intercepts.count / 2]))
+    }
+    let widths = words.filter { $0.text.count >= 2 }.map { $0.box.width / CGFloat($0.text.count) }.sorted()
+    return Grid(origin: origin, charWidth: max(widths.isEmpty ? 0.01 : widths[widths.count / 2], 0.0001), padding: 0)
+}
+
+// OCR drops spaces around pipes and after a prompt inside one word. When the
+// word box spans more cells than it has characters, restore those spaces first.
+private func respaced(_ text: String, missing: Int) -> String {
+    guard missing > 0 else { return text }
+    var characters = Array(text)
+    var budget = missing
+    if characters.count > 1, "$%#❯".contains(characters[0]), characters[1] != " " {
+        characters.insert(" ", at: 1)
+        budget -= 1
+    }
+    var index = 1
+    while budget > 0, index < characters.count - 1 {
+        let operatorStart = characters[index] == "|" || (characters[index] == "&" && characters[index + 1] == "&")
+        guard operatorStart else { index += 1; continue }
+        let length = characters[index] == "|" && characters[index + 1] == "|" || characters[index] == "&" ? 2 : 1
+        if characters[index - 1] != " " { characters.insert(" ", at: index); index += 1; budget -= 1 }
+        let after = index + length
+        if budget > 0, after < characters.count, characters[after] != " " { characters.insert(" ", at: after); budget -= 1 }
+        index = after + 1
+    }
+    return String(characters)
+}
+
+// Places each word at its character cell so indentation and alignment survive.
+private func gridText(_ line: OCRLine, grid: Grid) -> String {
+    var result = ""
+    var cursor = 0
+    var previousEnd: CGFloat?
+    for word in line.words {
+        let cells = Int(((word.box.width - grid.padding) / grid.charWidth).rounded())
+        let text = word.text.allSatisfy(\.isASCII) ? respaced(word.text, missing: cells - word.text.count) : word.text
+        let target = max(0, Int(((word.box.minX - grid.origin) / grid.charWidth).rounded()))
+        var spaces = max(result.isEmpty ? 0 : 1, target - cursor)
+        // Cell rounding can add a space after a long run; the pixel gap to the
+        // previous word is local, so trust it when it shows a single space.
+        if spaces > 1, let end = previousEnd, (word.box.minX - end + grid.padding) / grid.charWidth < 1.5 { spaces = 1 }
+        result += String(repeating: " ", count: spaces) + text
+        cursor += spaces + text.count
+        previousEnd = word.box.maxX
+    }
+    if line.words.contains(where: { $0.text.contains(where: isHangul) }) {
+        result = String(result.prefix(while: { $0 == " " })) + line.words.map(\.text).joined(separator: " ")
+    }
+    return result
+}
+
+// System-font advances of printable ASCII, the reference for proportional text.
+private let proportionalAdvances: [Character: Double] = {
+    let font = NSFont.systemFont(ofSize: 100)
+    var table: [Character: Double] = [:]
+    for scalar in (33...126).compactMap(Unicode.Scalar.init) {
+        table[Character(scalar)] = Double((String(scalar) as NSString).size(withAttributes: [.font: font]).width)
+    }
+    return table
+}()
+
+// Monospaced word widths follow their character counts; proportional widths
+// follow glyph shapes (`ill` vs `mom`). Compare how well each model fits.
+private func isMonospaced(_ lines: [OCRLine]) -> Bool {
+    let samples = lines.flatMap(\.words).filter { word in
+        word.text.count >= 2 && word.text.allSatisfy { proportionalAdvances[$0] != nil } && word.text.contains(where: \.isLetter)
+    }.map { (Double($0.text.count), $0.text.reduce(0) { $0 + (proportionalAdvances[$1] ?? 0) }, Double($0.box.width)) }
+    // Fewer words fit either model by chance (measured on synthetic renders).
+    guard samples.count >= 6 else { return false }
+    func residual(_ x: [Double]) -> Double? {
+        let y = samples.map(\.2)
+        let n = Double(x.count), mx = x.reduce(0, +) / n, my = y.reduce(0, +) / n
+        let sxx = zip(x, x).reduce(0) { $0 + ($1.0 - mx) * ($1.1 - mx) }
+        guard sxx > 0 else { return nil }
+        let slope = zip(x, y).reduce(0) { $0 + ($1.0 - mx) * ($1.1 - my) } / sxx
+        return zip(x, y).reduce(0) { $0 + pow($1.1 - my - slope * ($1.0 - mx), 2) }
+    }
+    guard let byCount = residual(samples.map(\.0)), let byShape = residual(samples.map(\.1)) else { return false }
+    // Measured residual ratios: monospaced 0.02-0.75, proportional 1.2-31.
+    return byCount < byShape * 0.8
+}
+
+// Leading indentation in character cells relative to the leftmost row. Rows
+// that are centered or right-aligned (titles, dialogs) carry no indentation.
+private func leadingIndentation(_ lines: [OCRLine]) -> [Int] {
+    let none = Array(repeating: 0, count: lines.count)
+    guard lines.count > 1 else { return none }
+    let grid = gridMetrics(lines)
+    // Glyph ink makes left edges wobble by up to a cell; ignore offsets below that.
+    let offsets = lines.map { line -> Int in
+        let cells = (line.box.minX - grid.origin) / grid.charWidth
+        return cells < 1.5 ? 0 : Int(cells.rounded())
+    }
+    guard offsets.contains(where: { $0 > 0 }) else { return none }
+    func spread(_ values: [CGFloat]) -> CGFloat { ((values.max() ?? 0) - (values.min() ?? 0)) / grid.charWidth }
+    if spread(lines.map(\.box.midX)) <= 1.5 || spread(lines.map(\.box.maxX)) <= 1.5 { return none }
+    return offsets
+}
+
+// Monospaced text keeps its character grid: indentation, aligned columns and
+// one output row per screen row, except prose rows that clearly wrap.
+private func preformattedContent(_ lines: [OCRLine]) -> String {
+    let grid = gridMetrics(lines)
+    let wraps = wrappedRows(lines)
+    var text = ""
+    for (index, line) in lines.enumerated() {
+        let row = gridText(line, grid: grid)
+        if index > 0 {
+            let previous = lines[index - 1]
+            if wraps.contains(index) {
+                text += " " + row.trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            text += previous.box.minY - line.box.maxY > max(previous.box.height, line.box.height) * 0.8 ? "\n\n" : "\n"
+        }
+        text += row
+    }
+    return text
 }
 
 private func documentContent(_ lines: [OCRLine]) -> (String, String) {
@@ -219,11 +493,14 @@ private func documentContent(_ lines: [OCRLine]) -> (String, String) {
         }
     }
     let wraps = wrappedRows(lines)
+    let indents = leadingIndentation(lines)
     var row = 0
     let paragraphText = paragraphs.map { paragraph in
         var content = ""
         for line in paragraph {
-            if !content.isEmpty { content += wraps.contains(row) ? " " : "\n" }
+            let joined = wraps.contains(row)
+            if !content.isEmpty { content += joined ? " " : "\n" }
+            if !joined { content += String(repeating: " ", count: indents[row]) }
             content += line.words.map(\.text).joined(separator: " ")
             row += 1
         }
@@ -313,7 +590,7 @@ private func tableContent(_ lines: [OCRLine]) -> (String, String) {
     return (plain, html)
 }
 
-// Require repeated, populated columns before automatically treating prose as a table.
+// Require three or more repeated, populated columns before automatically treating text as a table.
 private func isLikelyTable(_ lines: [OCRLine], text: String) -> Bool {
     guard lines.count >= 2 else { return false }
     if lines.count == 2 {
@@ -333,7 +610,8 @@ private func isLikelyTable(_ lines: [OCRLine], text: String) -> Bool {
         }) else { return false }
     }
     let rows = text.components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
-    guard let columns = rows.first?.count, columns >= 2 else { return false }
+    // Two columns are too often `Key:   value` pairs or a label and a number.
+    guard let columns = rows.first?.count, columns >= 3 else { return false }
     let populated = rows.filter { $0.filter { !$0.isEmpty }.count >= 2 }.count
     guard populated * 4 >= rows.count * 3 else { return false }
     return (0..<columns).allSatisfy { column in
@@ -343,12 +621,33 @@ private func isLikelyTable(_ lines: [OCRLine], text: String) -> Bool {
 
 /// Recognizes a captured image locally and returns pasteboard representations.
 func recognizeCapture(_ image: CGImage, asTable: Bool, reportWords: ([CGRect]) -> Void = { _ in }, reportLines: ([CGRect]) -> Void = { _ in }) throws -> NSPasteboardItem {
-    let lines = try recognizedLines(in: image)
+    var lines = try recognizedLines(in: image)
+    let monospaced = !asTable && isMonospaced(lines)
+    if monospaced, let literal = try? recognizedLines(in: terminalRecognitionImage(image), languageCorrection: false) {
+        // Language correction inserts spaces into code (`main (argv)`); read
+        // monospaced captures the way Copy Terminal Area does.
+        lines = literal
+    }
     reportWords(lines.flatMap { $0.words.map(\.box) })
     reportLines(lines.map(\.box))
+    if monospaced {
+        // Code and terminal text: keep spacing; only a boxed grid becomes a table.
+        let text = preformattedContent(lines)
+        if let boxed = terminalTableTSV(text) {
+            let rows = boxed.components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
+            let body = "<table>\n" + rows.map { "<tr>" + $0.map { "<td>" + escapeHTML($0) + "</td>" }.joined() + "</tr>" }
+                .joined(separator: "\n") + "\n</table>"
+            return pasteboardItem(plain: boxed, htmlBody: body, table: true, monospaced: false)
+        }
+        return pasteboardItem(plain: text, htmlBody: "<pre>\(escapeHTML(text))</pre>", table: false, monospaced: true)
+    }
     let table = tableContent(lines)
     let useTable = asTable || isLikelyTable(lines, text: table.0)
     let (plain, body) = useTable ? table : documentContent(lines)
+    return pasteboardItem(plain: plain, htmlBody: body, table: useTable, monospaced: false)
+}
+
+private func pasteboardItem(plain: String, htmlBody body: String, table useTable: Bool, monospaced: Bool) -> NSPasteboardItem {
     let html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>\(body)</body></html>"
     let item = NSPasteboardItem()
     item.setString(plain, forType: .string)
@@ -357,7 +656,8 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, reportWords: ([CGRect]) -
         item.setString(plain, forType: .init("public.tab-separated-values-text"))
         return item
     }
-    let attributed = NSAttributedString(string: plain, attributes: [.font: NSFont.systemFont(ofSize: 12)])
+    let font = monospaced ? NSFont.monospacedSystemFont(ofSize: 12, weight: .regular) : NSFont.systemFont(ofSize: 12)
+    let attributed = NSAttributedString(string: plain, attributes: [.font: font])
     if let rtf = try? attributed.data(from: NSRange(location: 0, length: attributed.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) {
         item.setData(rtf, forType: .rtf)
     }
@@ -387,35 +687,18 @@ private func terminalRecognitionImage(_ image: CGImage) -> CGImage {
 func recognizeTerminalCapture(_ image: CGImage, reportLines: ([CGRect]) -> Void = { _ in }) throws -> NSPasteboardItem {
     let lines = try recognizedLines(in: terminalRecognitionImage(image), languageCorrection: false)
     reportLines(lines.map(\.box))
-    let words = lines.flatMap(\.words)
-    let widths = words.filter { $0.text.count >= 2 }.map {
-        $0.box.width / CGFloat($0.text.count)
-    }.sorted()
-    let charWidth = max(widths.isEmpty ? 0.01 : widths[widths.count / 2], 0.0001)
-    let origin = words.map { $0.box.minX }.min() ?? 0
+    let grid = gridMetrics(lines)
     let rowSteps = zip(lines, lines.dropFirst()).map { $0.box.midY - $1.box.midY }.sorted()
     let heights = lines.map { $0.box.height }.sorted()
     let typicalHeight = heights[heights.count / 2]
     let rowStep = max(typicalHeight, min(rowSteps.first ?? typicalHeight, typicalHeight * 1.65))
-    let wraps = wrappedRows(lines)
+    // Every screen row stays a row: terminals hard-wrap, and joining aligned
+    // rows folds listings and tables into one line.
     let text = lines.enumerated().map { index, line -> String in
-        var result = ""
-        var cursor = 0
-        for word in line.words {
-            let target = max(0, Int(((word.box.minX - origin) / charWidth).rounded()))
-            let spaces = max(result.isEmpty ? 0 : 1, target - cursor)
-            result += String(repeating: " ", count: spaces) + word.text
-            cursor += spaces + word.text.count
-        }
-        if line.words.contains(where: { $0.text.contains(where: isHangul) }) {
-            result = String(result.prefix(while: { $0 == " " })) + line.words.map(\.text).joined(separator: " ")
-        }
+        let result = gridText(line, grid: grid)
         guard index > 0, rowStep > 0 else { return result }
         let distance = lines[index - 1].box.midY - line.box.midY
         let breaks = min(100, max(1, Int((distance / rowStep).rounded())))
-        if breaks == 1, wraps.contains(index) {
-            return " " + result.trimmingCharacters(in: .whitespaces)
-        }
         return String(repeating: "\n", count: breaks) + result
     }.joined()
     let html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre>\(escapeHTML(text))</pre></body></html>"
