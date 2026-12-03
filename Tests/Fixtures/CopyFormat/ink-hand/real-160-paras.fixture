@@ -1,0 +1,16 @@
+@@ width 160
+@@ copied
+Two more returns at 22:10:
+  - The package builder finished (the "pointer-check fix line": the text-undo fixes and the pinned tick runner).                                                
+  - The full kit test with live sessions finished (exit 0).
+
+  Both should reach the hub once the driver has checked them. Package (b) gets my own check plus a second reviewer. The guide edit is shown checked against the
+  proposed text, and I'll look for anything else that pins the guide. Round 4 gets a reviewer on a copy with no red-team material, plus two more. Nothing to    
+  send yet.
+@@ truth
+Two more returns at 22:10:
+- The package builder finished (the "pointer-check fix line": the text-undo fixes and the pinned tick runner).
+- The full kit test with live sessions finished (exit 0).
+
+Both should reach the hub once the driver has checked them. Package (b) gets my own check plus a second reviewer. The guide edit is shown checked against the proposed text, and I'll look for anything else that pins the guide. Round 4 gets a reviewer on a copy with no red-team material, plus two more. Nothing to send yet.
+@@ end

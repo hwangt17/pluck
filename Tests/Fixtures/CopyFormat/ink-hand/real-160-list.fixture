@@ -1,0 +1,19 @@
+@@ width 160
+@@ copied
+Run 7 keeps case k-14 beside the verdict: all six sessions asked for the status at call 3, which is what the guide itself says to do for a status question
+  (docs/guide.md:18). Five reviewers looked and four of five say k-14 should not decide run 7 as built. So k-14 does not test the pick.                         
+  1. Past results stay as recorded: k-14 failed in runs 3, 6 and 21:23.
+  2. In run 7, k-14 still runs in both arms but is reported beside the verdict (its key result and its valid routing count), not in the scored 18.              
+  3. A fresh agent that has seen no results and no k-14 text writes one new case in plain operator words, asking to run or record a cycle; key project-loop;
+  kept outside the repo like k-03 and k-09. The hub checks the case and key before run 7. It takes k-14's place in the scored 18 (54 pairs).                    
+  4. The card stays held. When it ships, test it on another new hidden case plus the cases where the pick is a trap (the reviewer names k-07, k-08, k-05, k-01,
+  k-03), never on k-14.                                                                                                                                         
+  5. If preparing the new case would push run 7 past the deadline, say so first and I pick.
+@@ truth
+Run 7 keeps case k-14 beside the verdict: all six sessions asked for the status at call 3, which is what the guide itself says to do for a status question (docs/guide.md:18). Five reviewers looked and four of five say k-14 should not decide run 7 as built. So k-14 does not test the pick.
+1. Past results stay as recorded: k-14 failed in runs 3, 6 and 21:23.
+2. In run 7, k-14 still runs in both arms but is reported beside the verdict (its key result and its valid routing count), not in the scored 18.
+3. A fresh agent that has seen no results and no k-14 text writes one new case in plain operator words, asking to run or record a cycle; key project-loop; kept outside the repo like k-03 and k-09. The hub checks the case and key before run 7. It takes k-14's place in the scored 18 (54 pairs).
+4. The card stays held. When it ships, test it on another new hidden case plus the cases where the pick is a trap (the reviewer names k-07, k-08, k-05, k-01, k-03), never on k-14.
+5. If preparing the new case would push run 7 past the deadline, say so first and I pick.
+@@ end

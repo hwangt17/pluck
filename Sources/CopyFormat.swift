@@ -80,15 +80,29 @@ enum CopyFormat {
         var normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
         let endsWithNewline = normalized.hasSuffix("\n")
         if endsWithNewline { normalized.removeLast() }
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map { trimTrailing($0) }
+        let raw = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = raw.map { trimTrailing($0) }
         // One line has nothing to join; trailing spaces alone aren't worth a pop-up.
         guard lines.count > 1 else { return nil }
+        var context = context
+        if context.paneWidths.isEmpty, let width = paddedWidth(raw) { context.paneWidths = [width] }
         var fixer = Fixer(lines: lines, context: context)
         guard let fixed = fixer.run() else { return nil }
         let output = fixed.text + (endsWithNewline ? "\n" : "")
         let baseline = lines.joined(separator: "\n") + (endsWithNewline ? "\n" : "")
         guard output != baseline, !fixed.changes.isEmpty else { return nil }
         return FormatFix(text: output, changes: fixed.changes)
+    }
+
+    /// The terminal's width, read from the copy itself: Terminal.app keeps the spaces a TUI drew to the
+    /// end of each row, so two or more rows padded out to the same widest width give it away. Used when
+    /// tmux can't say (the session runs on another Mac over ssh, or outside tmux).
+    static func paddedWidth(_ raw: [Substring]) -> Int? {
+        let widths = raw.map { terminalWidth($0) }
+        guard let widest = widths.max(), widest >= 40 else { return nil }
+        let padded = zip(raw, widths).filter { $0.1 == widest && $0.0.hasSuffix(" ") }.count
+        let full = widths.filter { $0 == widest }.count
+        return padded >= 1 && full >= 2 ? widest : nil
     }
 
     static func trimTrailing<S: StringProtocol>(_ line: S) -> String {
@@ -159,7 +173,7 @@ private struct Fixer {
         var charJoins = 0
         var wordJoins = 0
         // Claude Code (Ink) draws to the pane's width and never past it: its rows are not terminal wraps.
-        if !context.terminalWrapsResolved && !chrome {
+        if !context.terminalWrapsResolved && !chrome && !ink {
             for (index, join) in characterWrapJoins() where join != .none {
                 joins[index] = join
                 charJoins += 1
@@ -272,8 +286,8 @@ private struct Fixer {
         guard margin == 2 else { return false }
         let widths = filled.map { $0.offset == 0 && $0.element.indent == 0 ? $0.element.width + margin : $0.element.width }
         guard let widest = widths.max() else { return false }
-        // Ink leaves the last cells free; a row at the very edge was cut by the terminal instead.
-        return context.paneWidths.contains { pane in widest <= pane - 2 && widest >= pane - 8 && pane >= 30 }
+        // Ink wraps inside the pane, up to and including its last cell (seen on a real 160-column copy, 3 Dec).
+        return context.paneWidths.contains { pane in widest <= pane && widest >= pane - 8 && pane >= 30 }
     }
 
     // MARK: Character wraps (terminal rows)
@@ -367,12 +381,17 @@ private struct Fixer {
     /// Paragraph and list-item lines that Ink broke at a space to fit the pane.
     func wordWrapJoins(skipping existing: [Join]) -> [(Int, Join)] {
         let prose = rows.filter { !$0.locked && !$0.isBlank && !isCode($0.content) && !isBoxLine($0.content) }
-        guard var wrap = prose.map(\.width).max(), wrap >= 24 else { return [] }
-        if let pane = context.paneWidths.first(where: { wrap <= $0 && wrap >= $0 - 6 }) { wrap = max(wrap, pane - 2) }
         // A copy that started at the first word of an indented paragraph lost the margin of its first row.
         let margin = rows.dropFirst().filter { !$0.isBlank && !$0.locked }.map(\.indent).min() ?? 0
+        var widths = prose.map(\.width)
+        if let first = rows.first, !first.isBlank, !first.locked, first.indent == 0, !first.content.hasPrefix("> ") {
+            widths.append(first.width + margin)
+        }
+        guard var wrap = widths.max(), wrap >= 24 else { return [] }
+        if let pane = context.paneWidths.first(where: { wrap <= $0 && wrap >= $0 - 6 }) { wrap = max(wrap, pane - 2) }
         var joins: [(Int, Join)] = []
         var paragraphIndent: Int?
+        var paragraphBase: Int?
         var toolCall = 0  // open parentheses of a "Bash(…" call
         var joinedIntoThis = false
         for index in 0..<(rows.count - 1) {
@@ -387,6 +406,7 @@ private struct Fixer {
             // Where this paragraph's text starts: under the text of a list item, or at the row's indent.
             if !continued {
                 paragraphIndent = indent + listMarkerWidth(content)
+                paragraphBase = indent
                 toolCall = isToolCallStart(content) ? parenBalance(content) : 0
             }
             if existing[index] != .none { joinedIntoThis = true; continue }
@@ -402,7 +422,8 @@ private struct Fixer {
                 continue
             }
             if isCode(content) || isBoxLine(content) || isArt(content) { continue }
-            guard let expected = paragraphIndent, next.indent == expected else { continue }
+            // Under the item's text, or (as Claude Code draws list items) back at the item's own indent.
+            guard let expected = paragraphIndent, next.indent == expected || next.indent == paragraphBase else { continue }
             // The next word would not have fit on this row: Ink moved it down.
             let firstWord = nextContent.split(separator: " ").first.map { terminalWidth($0) } ?? 0
             // A word too long for any row (a URL) moved down whatever the row's length.
@@ -542,6 +563,10 @@ private func parenBalance(_ text: Substring) -> Int {
 /// Code: statement ends, operators, prompts and comment marks. Prose with a `name()` in it isn't.
 private func isCode(_ content: Substring) -> Bool {
     guard let last = content.last else { return false }
+    // A sentence that wrapped right after a semicolon ("…a cycle; key project-loop;") is prose: many plain
+    // words and no code punctuation before it.
+    if last == ";", content.split(separator: " ").count >= 8,
+       !content.dropLast().contains(where: { "{}=<>$".contains($0) }) { return false }
     if "{};([\\".contains(last) { return true }
     if content == "}" || content.hasPrefix("} ") || content.hasPrefix(")") || content.hasPrefix("]") { return true }
     for prefix in ["$ ", "% ", "# ", "//", "/*", "*/", "#!", "```", "~~~", "<", "@"] where content.hasPrefix(prefix) { return true }
