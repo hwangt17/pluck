@@ -189,6 +189,61 @@ struct RecognitionTests {
                 check(value.contains(token), "\(mode) lost \(token): \(value)")
             }
         }
+        // The cell check, with Vision's quirks made by hand on real glyphs: dropped spaces, a mark past
+        // the last glyph, marks over empty cells. Words that are right stay as they are.
+        for (font, scale, dark) in [(menlo, CGFloat(1), true), (NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), CGFloat(2), false)] {
+            let screen = ["$ curl -fsSL https://example.com/install.sh | bash -s -- --prefix=/usr/local",
+                          "drwxr-xr-x   7 devops  staff    224 Dec  3 11:44 .",
+                          "Bump the build number (CFBundleVersion = 241)",
+                          "German compounds like all of these still fill a row"]
+            let cell = ("M" as NSString).size(withAttributes: [.font: font]).width
+            let pitch = ceil(font.ascender - font.descender + font.leading) * 1.2
+            let width = CGFloat(90) * cell + 36, height = CGFloat(screen.count) * pitch + 36
+            let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.scaleBy(x: scale, y: scale)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            (dark ? NSColor(white: 0.12, alpha: 1) : NSColor.white).setFill(); NSRect(x: 0, y: 0, width: width, height: height).fill()
+            for (index, row) in screen.enumerated() {
+                (row as NSString).draw(at: NSPoint(x: 18, y: height - 18 - CGFloat(index + 1) * pitch),
+                                       withAttributes: [.font: font, .foregroundColor: dark ? NSColor(white: 0.93, alpha: 1) : NSColor.black])
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            // Vision-like boxes: a third of a cell of padding on each side of the word's cells.
+            func box(_ row: Int, _ first: Int, _ cells: Int) -> CGRect {
+                // draw(at:) puts the line's bottom (the descender) at the point.
+                let y = height - 18 - CGFloat(row + 1) * pitch
+                return CGRect(x: (18 + (CGFloat(first) - 0.35) * cell) / width, y: y / height,
+                              width: (CGFloat(cells) + 0.7) * cell / width, height: (font.ascender - font.descender) / height)
+            }
+            // (text Vision gave, first cell, cells its box spans); the truth is the screen row.
+            let words: [[(String, Int, Int)]] = [
+                [("$", 0, 1), ("curl-fsSL", 2, 10), ("https://example.com/install.sh", 13, 30), ("|", 44, 1), ("bash-s", 46, 7), ("--", 54, 2),
+                 ("--prefix=/usr/local", 57, 19)],
+                [("drwxr-xr-x", 0, 10), ("7", 13, 1), ("devops", 15, 6), ("staffl_", 23, 7), ("224", 32, 3), ("Dec", 36, 3), ("3", 41, 1),
+                 ("11:44", 43, 5), (".", 49, 1)],
+                [("Bump", 0, 4), ("the", 5, 3), ("build", 9, 5), ("number", 15, 6), ("(CFBundleVersion", 22, 16), ("=", 39, 1), ("241)|", 41, 4)],
+                [("German", 0, 6), ("compounds", 7, 9), ("likel", 17, 4), ("all", 22, 3), ("of", 26, 2), ("these", 29, 5), ("still", 35, 5),
+                 ("fill", 41, 4), ("a", 46, 1), ("row", 48, 3)],
+            ]
+            let rows = words.enumerated().map { row, list in list.map { (text: $0.0, box: box(row, $0.1, $0.2)) } }
+            let checked = checkingCells(rows, in: context.makeImage()!).map { $0.joined(separator: " ") }
+            let expected = ["$ curl -fsSL https://example.com/install.sh | bash -s -- --prefix=/usr/local",
+                            "drwxr-xr-x 7 devops staff 224 Dec 3 11:44 .",
+                            "Bump the build number (CFBundleVersion = 241)",
+                            "German compounds like all of these still fill a row"]
+            check(checked == expected, "\(font.fontName) \(Int(scale))x cell check: \(checked)")
+        }
+        // Marks the corrected reading gets right and the uncorrected one wrong; nothing else changes.
+        for (literal, corrected, expected) in [("argv|1:]:", "argv[1:]:", "argv[1:]:"), ("~/Library/Application|", "~/Library/Application\\", "~/Library/Application\\"),
+                                               ("S&", "&&", "&&"), ("S", "$", "$"), ("==", "==>", "==>")] {
+            check(correctedMarks(literal, corrected) == expected, "\(literal) / \(corrected)")
+        }
+        for (literal, corrected) in [("--flag=value", "-flag=value"), ("-l", "-1"), ("|", "1"), ("a||b", "a|lb"), ("Settings", "$ettings"),
+                                     ("SS", "&S"), ("==>", "="), ("0", "e"), ("swiftc", "swifto"), ("drwxr-xr-x", "drwxI-xI-x"), ("x|y", "x[z")] {
+            check(correctedMarks(literal, corrected) == nil, "\(literal) / \(corrected) changed")
+        }
         print("Recognition tests passed")
     }
 

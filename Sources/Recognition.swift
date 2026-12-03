@@ -225,7 +225,7 @@ private func reading(_ observation: VNRecognizedTextObservation) throws -> Readi
     return Reading(text: text, box: line, words: words, confidence: candidate.confidence)
 }
 
-private extension GrayRaster {
+extension GrayRaster {
     /// A test for ink inside rectangles of one row: anything that differs from the band's
     /// background (its most common shade) by more than a third of the band's contrast.
     func inkTest(in band: CGRect) -> ((CGRect) -> Bool)? {
@@ -328,21 +328,30 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
 }
 
 // Without language correction Vision drops the space between tokens of code and commands
-// (`curl-fsSL`, `bash-s`, `alex@build01~/code`); the word's box still spans the space's cell.
-// On a character grid each cell holds one character, so when a word covers more cells than it
-// has characters and exactly the missing cells between its first and last glyph hold no ink,
-// those are its spaces.
+// (`curl-fsSL`, `bash-s`, `alex@build01~/code`), and now and then reads a mark that isn't there
+// at a word's end (`241)|`, `likel`, `staffl_`). On a character grid each cell holds one
+// character and the word's box spans its cells, so the ink in each cell settles both: a word that
+// spans more cells than it has characters gets a space in each empty cell between its glyphs,
+// and a thin mark (| l I _ " ' `) that sits on an empty cell, or past the last inked one, goes.
+private let phantomMarks: Set<Character> = ["|", "l", "I", "_", "\"", "'", "`"]
+
 private func restoreSpaces(_ lines: inout [OCRLine], in image: CGImage, raster makeRaster: () -> GrayRaster?) {
     guard lines.count >= 2 || lines.first.map({ $0.words.count >= 2 }) == true else { return }
     let grid = gridMetrics(lines)
     let width = CGFloat(image.width), height = CGFloat(image.height)
     let cell = grid.charWidth * width
     guard cell >= 3 else { return }
-    func missing(_ word: OCRWord) -> Int {
-        guard word.text.count >= 3, word.text.allSatisfy({ $0.isASCII && !$0.isWhitespace }) else { return 0 }
-        return Int(((word.box.width - grid.padding) / grid.charWidth).rounded()) - word.text.count
+    func cells(_ word: OCRWord) -> Int? {
+        guard word.text.count >= 3, word.text.allSatisfy({ $0.isASCII && !$0.isWhitespace }) else { return nil }
+        return Int(((word.box.width - grid.padding) / grid.charWidth).rounded())
     }
-    guard lines.contains(where: { $0.words.contains { missing($0) > 0 } }), let raster = makeRaster() else { return }
+    func candidate(_ word: OCRWord) -> Bool {
+        guard let span = cells(word) else { return false }
+        let extra = span - word.text.count
+        if extra > 0 { return extra * 3 <= word.text.count }
+        return extra >= -1 && (phantomMarks.contains(word.text.first!) || phantomMarks.contains(word.text.last!))
+    }
+    guard lines.contains(where: { $0.words.contains(where: candidate) }), let raster = makeRaster() else { return }
     for lineIndex in lines.indices {
         let row = lines[lineIndex].box
         let top = (1 - row.maxY) * height, bottom = (1 - row.minY) * height
@@ -350,25 +359,52 @@ private func restoreSpaces(_ lines: inout [OCRLine], in image: CGImage, raster m
         guard let ink = raster.inkTest(in: band) else { continue }
         for wordIndex in lines[lineIndex].words.indices {
             let word = lines[lineIndex].words[wordIndex]
-            let gaps = missing(word)
-            guard gaps > 0, gaps * 3 <= word.text.count else { continue }
+            guard candidate(word), let span = cells(word) else { continue }
             let first = ((word.box.minX - grid.origin) / grid.charWidth).rounded()
-            let cells = word.text.count + gaps
             // The middle of each cell: glyphs sit centered in their cells, so a neighbor's ink stays out.
-            let inked = (0..<cells).map { index -> Bool in
+            func inked(_ index: Int) -> Bool {
                 let start = (grid.origin + grid.padding / 2) * width + (first + CGFloat(index)) * cell
                 return ink(CGRect(x: start + cell * 0.2, y: band.minY, width: cell * 0.6, height: band.height))
             }
-            guard let firstInk = inked.firstIndex(of: true), let lastInk = inked.lastIndex(of: true),
-                  inked[firstInk...lastInk].filter({ $0 }).count == word.text.count else { continue }
-            let empty = inked[firstInk...lastInk].filter { !$0 }.count
-            guard empty > 0, empty <= gaps else { continue }
-            var characters = word.text.makeIterator()
-            var text = ""
-            for index in firstInk...lastInk { text.append(inked[index] ? characters.next()! : " ") }
-            lines[lineIndex].words[wordIndex].text = text
+            let marks = (0..<span).map(inked)
+            var characters = Array(word.text)
+            if span > characters.count {
+                guard let firstInk = marks.firstIndex(of: true), let lastInk = marks.lastIndex(of: true),
+                      marks[firstInk...lastInk].filter({ $0 }).count == characters.count else { continue }
+                let empty = marks[firstInk...lastInk].filter { !$0 }.count
+                guard empty > 0, empty <= span - characters.count else { continue }
+                var next = characters.makeIterator()
+                lines[lineIndex].words[wordIndex].text = String((firstInk...lastInk).map { marks[$0] ? next.next()! : " " })
+                continue
+            }
+            // A word whose box sits on the grid has no ink right before or after it.
+            guard !inked(-1), !inked(span) else { continue }
+            var box = word.box
+            if characters.count == span + 1 {
+                // One character more than the box holds, every cell inked: the extra mark has no glyph.
+                guard marks.allSatisfy({ $0 }) else { continue }
+                if phantomMarks.contains(characters.last!) { characters.removeLast() } else { characters.removeFirst() }
+            } else {
+                let lead = marks.prefix { !$0 }.count, trail = marks.reversed().prefix { !$0 }.count
+                guard lead + trail >= 1, lead + trail <= 2, span - lead - trail >= 2, marks[lead..<(span - trail)].allSatisfy({ $0 }),
+                      characters.prefix(lead).allSatisfy(phantomMarks.contains), characters.suffix(trail).allSatisfy(phantomMarks.contains)
+                else { continue }
+                characters = Array(characters[lead..<(span - trail)])
+                box = CGRect(x: box.minX + CGFloat(lead) * grid.charWidth, y: box.minY,
+                             width: box.width - CGFloat(lead + trail) * grid.charWidth, height: box.height)
+            }
+            lines[lineIndex].words[wordIndex] = OCRWord(text: String(characters), box: box)
         }
     }
+}
+
+/// For tests: the cell check on words given as text and normalized box, rows top to bottom.
+func checkingCells(_ rows: [[(text: String, box: CGRect)]], in image: CGImage) -> [[String]] {
+    var lines = rows.map { words in
+        OCRLine(words: words.map { OCRWord(text: $0.text, box: $0.box) }, box: words.dropFirst().reduce(words[0].box) { $0.union($1.box) })
+    }
+    restoreSpaces(&lines, in: image, raster: { GrayRaster(image) })
+    return lines.map { $0.words.map(\.text) }
 }
 
 // A row's words split into runs at gaps wider than 1.5 row heights (a column gutter
@@ -962,6 +998,43 @@ private func typicalRowHeight(_ lines: [OCRLine]) -> CGFloat? {
     return heights.count >= 3 ? heights[heights.count / 2] : nil
 }
 
+/// The uncorrected reading of a mark, replaced by the corrected reading of the same word where the
+/// corrected one was right every time on the test corpus (and the uncorrected one never): `|` for a
+/// bracket or backslash (`argv|1:]`, `Application| Support`), `S` for `&` beside another `&` or for
+/// a lone `$` prompt, and an arrow without its head (`==` for `==>`). Nil when no such mark differs.
+func correctedMarks(_ literal: String, _ corrected: String) -> String? {
+    let a = Array(literal), b = Array(corrected)
+    if a.count == b.count, a != b {
+        for index in a.indices where a[index] != b[index] {
+            let bracket = a[index] == "|" && "[]\\(){}".contains(b[index])
+            let ampersand = a[index] == "S" && b[index] == "&" && [index - 1, index + 1].contains { b.indices.contains($0) && b[$0] == "&" }
+            let prompt = a == ["S"] && b == ["$"]
+            guard bracket || ampersand || prompt else { return nil }
+        }
+        return corrected
+    }
+    if b.count == a.count + 1, b.last == ">", !a.isEmpty, a.allSatisfy({ $0 == "=" || $0 == "-" }), Array(b.dropLast()) == a { return corrected }
+    return nil
+}
+
+private func adoptingCorrectedMarks(_ literal: [OCRLine], corrected: [OCRLine]) -> [OCRLine] {
+    var lines = literal
+    func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat { max(0, min(a.maxX, b.maxX) - max(a.minX, b.minX)) }
+    for lineIndex in lines.indices {
+        let row = lines[lineIndex].box
+        guard let match = corrected.first(where: { abs($0.box.midY - row.midY) < row.height * 0.5 }) else { continue }
+        for wordIndex in lines[lineIndex].words.indices {
+            let word = lines[lineIndex].words[wordIndex]
+            guard word.text.contains(where: { "|S=-".contains($0) }),
+                  let other = match.words.max(by: { overlap($0.box, word.box) < overlap($1.box, word.box) }),
+                  overlap(other.box, word.box) > 0.6 * min(word.box.width, other.box.width),
+                  let fixed = correctedMarks(word.text, other.text) else { continue }
+            lines[lineIndex].words[wordIndex].text = fixed
+        }
+    }
+    return lines
+}
+
 private func hasSquashedRow(_ lines: [OCRLine]) -> Bool {
     guard let typical = typicalRowHeight(lines) else { return false }
     return lines.contains { $0.box.height < typical * 0.75 }
@@ -991,7 +1064,8 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow?
         // monospaced captures the way Copy Terminal Area does.
         lines = keepingFullRows(literal, corrected: lines)
         // Rows taken from the corrected reading can miss spaces too.
-        restoreSpaces(&lines, in: image, raster: { GrayRaster(image) })
+        if hasSquashedRow(literal) { restoreSpaces(&lines, in: image, raster: { GrayRaster(image) }) }
+        lines = adoptingCorrectedMarks(lines, corrected: original)
     }
     reportWords(lines.flatMap { $0.words.map(\.box) })
     reportLines(lines.map(\.box))
