@@ -183,6 +183,12 @@ struct RecognitionTests {
         check(term.contains("swift-version") && term.contains("core-text"), "squashed first row: \(term)")
         let copied = try recognizeTerminalCapture(termContext.makeImage()!).string(forType: .string) ?? ""
         check(copied.contains("swift-version") && copied.contains("core-text"), "Copy Terminal Area squashed first row: \(copied)")
+        // Uncorrected reads drop spaces between command tokens; the empty cells put them back.
+        for (mode, value) in [("Copy Text", term), ("Copy Terminal Area", copied)] {
+            for token in ["alex@build01 ~/code", "version 5 -parse", "curl -fsSL https://raw", "| bash -s --", "(3, 12) 4950"] {
+                check(value.contains(token), "\(mode) lost \(token): \(value)")
+            }
+        }
         print("Recognition tests passed")
     }
 

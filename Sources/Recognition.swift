@@ -225,6 +225,30 @@ private func reading(_ observation: VNRecognizedTextObservation) throws -> Readi
     return Reading(text: text, box: line, words: words, confidence: candidate.confidence)
 }
 
+private extension GrayRaster {
+    /// A test for ink inside rectangles of one row: anything that differs from the band's
+    /// background (its most common shade) by more than a third of the band's contrast.
+    func inkTest(in band: CGRect) -> ((CGRect) -> Bool)? {
+        let x0 = max(0, Int(band.minX.rounded(.down))), x1 = min(width - 1, Int(band.maxX.rounded(.up)))
+        let y0 = max(0, Int(band.minY.rounded(.down))), y1 = min(height - 1, Int(band.maxY.rounded(.up)))
+        guard x1 > x0, y1 > y0 else { return nil }
+        var histogram = [Int](repeating: 0, count: 256)
+        for y in y0...y1 { for x in x0...x1 { histogram[Int(pixels[y * width + x])] += 1 } }
+        let background = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 255
+        let contrast = histogram.indices.filter { histogram[$0] > 0 }.map { abs($0 - background) }.max() ?? 0
+        guard contrast >= 60 else { return nil }
+        let threshold = contrast / 3
+        return { rect in
+            let ax = max(x0, Int(rect.minX.rounded())), bx = min(x1, Int(rect.maxX.rounded()) - 1)
+            let ay = max(y0, Int(rect.minY.rounded(.down))), by = min(y1, Int(rect.maxY.rounded(.up)))
+            // A rectangle too thin to hold a pixel can't prove a cell empty.
+            guard bx >= ax, by > ay else { return true }
+            for y in ay...by { for x in ax...bx where abs(Int(self.pixels[y * self.width + x]) - background) > threshold { return true } }
+            return false
+        }
+    }
+}
+
 // Vision occasionally reads a sparse capture as one tall column of vertical
 // CJK glyphs. Real horizontal text of several characters is wider than tall.
 private func isVertical(_ reading: Reading, in image: CGImage) -> Bool {
@@ -299,7 +323,52 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
     }
     verifyPunctuation(&lines, in: image, raster: raster)
     verifyZeros(&lines, in: image, code: !languageCorrection, raster: raster)
+    if !languageCorrection { restoreSpaces(&lines, in: image, raster: raster) }
     return lines
+}
+
+// Without language correction Vision drops the space between tokens of code and commands
+// (`curl-fsSL`, `bash-s`, `alex@build01~/code`); the word's box still spans the space's cell.
+// On a character grid each cell holds one character, so when a word covers more cells than it
+// has characters and exactly the missing cells between its first and last glyph hold no ink,
+// those are its spaces.
+private func restoreSpaces(_ lines: inout [OCRLine], in image: CGImage, raster makeRaster: () -> GrayRaster?) {
+    guard lines.count >= 2 || lines.first.map({ $0.words.count >= 2 }) == true else { return }
+    let grid = gridMetrics(lines)
+    let width = CGFloat(image.width), height = CGFloat(image.height)
+    let cell = grid.charWidth * width
+    guard cell >= 3 else { return }
+    func missing(_ word: OCRWord) -> Int {
+        guard word.text.count >= 3, word.text.allSatisfy({ $0.isASCII && !$0.isWhitespace }) else { return 0 }
+        return Int(((word.box.width - grid.padding) / grid.charWidth).rounded()) - word.text.count
+    }
+    guard lines.contains(where: { $0.words.contains { missing($0) > 0 } }), let raster = makeRaster() else { return }
+    for lineIndex in lines.indices {
+        let row = lines[lineIndex].box
+        let top = (1 - row.maxY) * height, bottom = (1 - row.minY) * height
+        let band = CGRect(x: row.minX * width, y: top - (bottom - top) * 0.1, width: row.width * width, height: (bottom - top) * 1.2)
+        guard let ink = raster.inkTest(in: band) else { continue }
+        for wordIndex in lines[lineIndex].words.indices {
+            let word = lines[lineIndex].words[wordIndex]
+            let gaps = missing(word)
+            guard gaps > 0, gaps * 3 <= word.text.count else { continue }
+            let first = ((word.box.minX - grid.origin) / grid.charWidth).rounded()
+            let cells = word.text.count + gaps
+            // The middle of each cell: glyphs sit centered in their cells, so a neighbor's ink stays out.
+            let inked = (0..<cells).map { index -> Bool in
+                let start = (grid.origin + grid.padding / 2) * width + (first + CGFloat(index)) * cell
+                return ink(CGRect(x: start + cell * 0.2, y: band.minY, width: cell * 0.6, height: band.height))
+            }
+            guard let firstInk = inked.firstIndex(of: true), let lastInk = inked.lastIndex(of: true),
+                  inked[firstInk...lastInk].filter({ $0 }).count == word.text.count else { continue }
+            let empty = inked[firstInk...lastInk].filter { !$0 }.count
+            guard empty > 0, empty <= gaps else { continue }
+            var characters = word.text.makeIterator()
+            var text = ""
+            for index in firstInk...lastInk { text.append(inked[index] ? characters.next()! : " ") }
+            lines[lineIndex].words[wordIndex].text = text
+        }
+    }
 }
 
 // A row's words split into runs at gaps wider than 1.5 row heights (a column gutter
@@ -921,6 +990,8 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow?
         // Language correction inserts spaces into code (`main (argv)`); read
         // monospaced captures the way Copy Terminal Area does.
         lines = keepingFullRows(literal, corrected: lines)
+        // Rows taken from the corrected reading can miss spaces too.
+        restoreSpaces(&lines, in: image, raster: { GrayRaster(image) })
     }
     reportWords(lines.flatMap { $0.words.map(\.box) })
     reportLines(lines.map(\.box))
@@ -1030,6 +1101,7 @@ func recognizeTerminalCapture(_ image: CGImage, reportLines: ([CGRect]) -> Void 
     var lines = try recognizedLines(in: terminalRecognitionImage(image), languageCorrection: false)
     if hasSquashedRow(lines), let corrected = try? recognizedLines(in: image) {
         lines = keepingFullRows(lines, corrected: corrected)
+        restoreSpaces(&lines, in: image, raster: { GrayRaster(image) })
     }
     reportLines(lines.map(\.box))
     let grid = gridMetrics(lines)
