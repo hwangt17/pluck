@@ -126,25 +126,43 @@ import AppKit
     static func lastCard() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let text = "The quarterly report\nNorth\nSouth\nWest"
-        let entry = ClipEntry(date: now.addingTimeInterval(-10), kind: .text, preview: text, key: "k1", byteCount: 10,
-                              types: [["public.utf8-plain-text"]], inlineItems: nil)
-        let mine = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "k1", app: "Safari", exact: true), now: now)
+        func entry(_ preview: String = text, source: ClipSource? = nil, capture: CaptureInfo? = nil) -> ClipEntry {
+            ClipEntry(date: now.addingTimeInterval(-10), kind: .text, preview: preview, key: "k1", byteCount: 10,
+                      types: [["public.utf8-plain-text"]], inlineItems: nil, source: source, capture: capture)
+        }
+        let mine = LastCard.make(entry: entry(source: ClipSource(bundleID: "com.apple.Safari", name: "Safari"),
+                                              capture: CaptureInfo(mode: .text, exact: true, lines: 4)), now: now)
         precondition(mine.eyebrow == "Just now · Safari" && mine.detail == "Text · 4 lines · exact" && mine.badge == .exact)
-        precondition(mine.canPaste && mine.preview == text)
-        let pixels = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "k1", app: nil, exact: false), now: now)
+        precondition(mine.canPaste && mine.preview == "The quarterly report North South West", "line breaks read as spaces")
+        let pixels = LastCard.make(entry: entry(capture: CaptureInfo(mode: .text, exact: false)), now: now)
         precondition(pixels.eyebrow == "Just now" && pixels.detail == "Text · 4 lines · from pixels" && pixels.badge == .pixels)
-        // Someone else's copy since: no app, no exactness.
-        let other = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "older", app: "Safari", exact: true), now: now)
-        precondition(other.eyebrow == "Just now" && other.detail == "Text · 4 lines" && other.badge == nil)
+        // Another app's copy: its app, no exactness.
+        let other = LastCard.make(entry: entry(source: ClipSource(bundleID: "com.apple.Notes", name: "Notes")), now: now)
+        precondition(other.eyebrow == "Just now · Notes" && other.detail == "Text · 4 lines" && other.badge == nil)
+        // An entry from an older build: no source, no capture.
+        let old = LastCard.make(entry: entry(), now: now)
+        precondition(old.eyebrow == "Just now" && old.badge == nil)
         let image = ClipEntry(date: now.addingTimeInterval(-600), kind: .image, preview: "Image", key: "k2", byteCount: 10,
-                              types: [["public.png"]], inlineItems: nil)
-        let imageCard = LastCard.make(entry: image, pluck: LastPluck(entryKey: "k2", app: "Safari", exact: nil), now: now)
+                              types: [["public.png"]], inlineItems: nil, source: ClipSource(bundleID: nil, name: "Safari"),
+                              capture: CaptureInfo(mode: .image, exact: nil, width: 10, height: 10))
+        let imageCard = LastCard.make(entry: image, now: now)
         precondition(imageCard.eyebrow == "10 min ago · Safari" && imageCard.detail == "Image" && imageCard.badge == nil)
         let big = ClipStore.placeholder(types: ["public.png"], size: 1 << 30, date: now)
-        precondition(!LastCard.make(entry: big, pluck: nil, now: now).canPaste)
+        precondition(!LastCard.make(entry: big, now: now).canPaste)
         let table = ClipEntry(date: now, kind: .text, preview: "a b", key: "k3", byteCount: 3,
                               types: [["public.utf8-plain-text", tabularType.rawValue]], inlineItems: nil)
-        precondition(LastCard.make(entry: table, pluck: nil, now: now).detail == "Table")
+        precondition(LastCard.make(entry: table, now: now).detail == "Table")
+
+        // Long previews: one ellipsis, never after a full stop.
+        let long = "The quarterly report shows revenue grew 18% while costs stayed flat across all three regions.\nNorth: 21%\nSouth: 16%\nWest: 17%"
+        let cut = panelPreview(long, limit: 94)
+        precondition(cut == "The quarterly report shows revenue grew 18% while costs stayed flat across all three regions…", cut)
+        precondition(!panelPreview(String(repeating: "word. ", count: 60)).contains(".…"))
+        precondition(panelPreview("  a \n\n b  ") == "a b")
+        precondition(panelPreview(String(repeating: "x", count: 300)).count == 131, "no space: cut at the limit")
+
+        let again = HUDCard.card(for: .copiedAgain(detail: "4 lines"))
+        precondition(again.eyebrow == "Copied again" && again.number == "4 lines" && again.isSuccess && again.button == nil)
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!

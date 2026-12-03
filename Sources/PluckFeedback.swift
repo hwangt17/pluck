@@ -33,6 +33,8 @@ enum PluckReport: Equatable {
     case exactUnavailable(reason: String)
     /// Pasting from history fell back to the clipboard.
     case copied(accessibilityOff: Bool)
+    /// The panel's Copy again: the last entry is back on the clipboard. `detail`: "4 lines", "Image"…
+    case copiedAgain(detail: String)
     case failed(String)
 }
 
@@ -116,6 +118,8 @@ struct HUDCard: Equatable {
             return HUDCard(icon: .tile(.text), eyebrow: "Copied", number: "Press ⌘V",
                            sub: accessibilityOff ? "Pluck can paste for you with Accessibility" : "Pluck couldn’t paste into that app",
                            button: accessibilityOff ? .turnOnAccessibility : nil)
+        case .copiedAgain(let detail):
+            return HUDCard(icon: .head(.happy), eyebrow: "Copied again", number: detail, sub: "Ready to paste with ⌘V", isSuccess: true)
         case .failed(let message):
             return HUDCard(icon: .head(.sleep), eyebrow: "Something went wrong", tone: .muted, sub: message)
         }
@@ -186,16 +190,8 @@ func cocoaRect(fromQuartz rect: CGRect, primaryScreenHeight: CGFloat) -> CGRect 
 
 // MARK: - Last plucked
 
-/// What Pluck knows about its own last capture; history entries don't record where they came from.
-struct LastPluck: Equatable {
-    /// The history entry it became (ClipEntry.key), so the panel only uses this for that entry.
-    var entryKey: String
-    var app: String?
-    /// Exact app text or read from pixels; nil when that doesn't apply (images).
-    var exact: Bool?
-}
-
-/// The panel's "last plucked" card.
+/// The panel's "last plucked" card, from the newest history entry (its source app and, when Pluck
+/// made it, how: exact or from pixels).
 struct LastCard: Equatable {
     enum Badge: Equatable { case exact, pixels }
     var eyebrow: String
@@ -204,13 +200,12 @@ struct LastCard: Equatable {
     var badge: Badge?
     var canPaste: Bool
 
-    static func make(entry: ClipEntry, pluck: LastPluck?, now: Date, calendar: Calendar = .current) -> LastCard {
-        let mine = pluck?.entryKey == entry.key ? pluck : nil
+    static func make(entry: ClipEntry, now: Date, calendar: Calendar = .current) -> LastCard {
         var eyebrow = relativeTime(entry.date, now: now, calendar: calendar)
-        if let app = mine?.app { eyebrow += " · " + app }
+        if let app = entry.source?.name { eyebrow += " · " + app }
         var detail: String
         switch entry.kind {
-        case .text: detail = entry.isTable ? "Table" : "Text · " + linesText(max(1, lineCount(entry.preview)))
+        case .text: detail = entry.isTable ? "Table" : "Text · " + linesText(max(1, entry.capture?.lines ?? lineCount(entry.preview)))
         case .image: detail = "Image"
         case .files:
             let count = entry.preview.components(separatedBy: .newlines).filter { !$0.isEmpty }.count
@@ -218,13 +213,48 @@ struct LastCard: Equatable {
         case .tooBig: detail = "Too big to keep"
         }
         var badge: Badge?
-        if let exact = mine?.exact {
+        if let exact = entry.capture?.exact {
             detail += exact ? " · exact" : " · from pixels"
             badge = exact ? .exact : .pixels
         }
-        let preview = entry.kind == .tooBig ? "This copy was too big to keep, so it can’t be pasted again." : String(entry.preview.prefix(300))
+        let preview = entry.kind == .tooBig ? "This copy was too big to keep, so it can’t be pasted again." : panelPreview(entry.preview)
         return LastCard(eyebrow: eyebrow, detail: detail, preview: preview, badge: badge, canPaste: entry.kind != .tooBig)
     }
+}
+
+/// The short size of a copy: "4 lines", "5 × 3" (a table), "1280 × 720" (an image), "2 files".
+func entrySummary(_ entry: ClipEntry) -> String {
+    switch entry.kind {
+    case .text:
+        if entry.isTable {
+            if let rows = entry.capture?.rows, let columns = entry.capture?.columns { return "\(rows) × \(columns)" }
+            let size = tableSize(tsv: entry.preview)
+            return "\(size.rows) × \(size.columns)"
+        }
+        return linesText(max(1, entry.capture?.lines ?? lineCount(entry.preview)))
+    case .image:
+        if let width = entry.capture?.width, let height = entry.capture?.height { return "\(width) × \(height)" }
+        return "Image"
+    case .files:
+        let count = entry.preview.components(separatedBy: .newlines).filter { !$0.isEmpty }.count
+        return count > 1 ? "\(count) files" : "1 file"
+    case .tooBig: return "Too big"
+    }
+}
+
+/// A preview that reads as one paragraph: line breaks and runs of spaces become single spaces, and a
+/// long text is cut at a word near `limit` characters with one "…" (never "regions.…"), so the
+/// panel's three lines rarely need SwiftUI's own truncation.
+func panelPreview(_ text: String, limit: Int = 130) -> String {
+    let words = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+    var flat = words.joined(separator: " ")
+    guard flat.count > limit else { return flat }
+    flat = String(flat.prefix(limit))
+    if let space = flat.lastIndex(of: " "), flat.distance(from: flat.startIndex, to: space) > limit / 2 {
+        flat = String(flat[..<space])
+    }
+    while let last = flat.last, last.isWhitespace || ".,;:…-–—".contains(last) { flat.removeLast() }
+    return flat + "…"
 }
 
 /// Copies saved today (for the panel's History row).

@@ -362,6 +362,50 @@ private final class TIFFPromise: NSObject, NSPasteboardItemDataProvider {
             check(item.data(forType: .rtf) != nil, "rich table built (rows have equal cell counts)")
         }
 
+        try test("entries keep their source app and Pluck's capture info across a reload") { f in
+            let store = f.makeStore()
+            f.frontmost = "com.apple.Terminal"
+            f.copyText("npm run build")
+            let info = CaptureInfo(mode: .terminal, exact: true, monospaced: true, lines: 1)
+            let added = store.captureNow(capture: info)
+            check(added?.capture == info && added?.source?.bundleID == "com.apple.Terminal", "returned entry carries the metadata")
+            f.frontmost = "com.example.editor"
+            f.clock += 1
+            f.copyText("someone else's copy")
+            let plain = store.captureNow()
+            check(plain?.capture == nil && plain?.source?.bundleID == "com.example.editor", "other copies: source only")
+            check(store.captureNow() == nil, "nothing new: nil")
+            f.frontmost = AppFolders.bundleID
+            f.clock += 1
+            f.copyText("from Pluck's own window")
+            check(store.captureNow()?.source == nil, "Pluck itself isn't recorded as a source")
+            store.flush()
+            let reopened = f.makeStore()
+            let terminal = reopened.entries.first { $0.preview == "npm run build" }
+            check(terminal?.capture == info, "capture info survives a reload")
+            check(terminal?.source?.bundleID == "com.apple.Terminal", "source survives a reload")
+            f.frontmost = "com.apple.Passwords"
+            f.copyText("secret")
+            check(reopened.captureNow(capture: info) == nil, "ignored apps stay out, with or without capture info")
+        }
+
+        try test("an index written before source and capture existed still loads") { f in
+            // The version-2 index of earlier builds: no source, no capture keys.
+            let entry = ClipEntry(date: f.clock, kind: .text, preview: "old copy", key: "t:old", byteCount: 8,
+                                  types: [["public.utf8-plain-text"]], inlineItems: [["public.utf8-plain-text": Data("old copy".utf8)]])
+            var dict = try PropertyListSerialization.propertyList(from: PropertyListEncoder().encode([entry]), format: nil) as! [[String: Any]]
+            check(dict[0]["source"] == nil && dict[0]["capture"] == nil, "nil metadata isn't written")
+            dict[0]["capture"] = ["mode": "hologram"] // a mode from some future build: ignored, not fatal
+            let index: [String: Any] = ["version": 2, "entries": dict]
+            try FileManager.default.createDirectory(at: f.directory, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: index, format: .binary, options: 0)
+                .write(to: f.directory.appendingPathComponent(ClipStore.indexName))
+            let store = f.makeStore()
+            check(store.entries.count == 1 && store.entries[0].preview == "old copy", "old entry loaded")
+            check(store.entries[0].source == nil && store.entries[0].capture == nil, "and simply lacks metadata")
+            check(!f.files().contains { $0.hasPrefix("Index-corrupt") }, "not moved aside as corrupt")
+        }
+
         if failures > 0 {
             print("ClipStoreTests: \(failures) failure(s)")
             exit(1)

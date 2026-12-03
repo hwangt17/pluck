@@ -31,8 +31,10 @@ enum ScreenRenderer {
         let now = Date()
         let text = "The quarterly report shows revenue grew 18% while costs stayed flat across all three regions.\nNorth: 21%\nSouth: 16%\nWest: 17%"
         let entry = ClipEntry(date: now.addingTimeInterval(-20), kind: .text, preview: text, key: "sample", byteCount: text.utf8.count,
-                              types: [["public.utf8-plain-text"]], inlineItems: nil)
-        let last = LastCard.make(entry: entry, pluck: LastPluck(entryKey: "sample", app: "Safari", exact: true), now: now)
+                              types: [["public.utf8-plain-text"]], inlineItems: nil,
+                              source: ClipSource(bundleID: "com.apple.Safari", name: "Safari"),
+                              capture: CaptureInfo(mode: .text, exact: true, lines: 4))
+        let last = LastCard.make(entry: entry, now: now)
         return PanelModel(historyPaused: paused, screenAccess: access, last: empty ? nil : last,
                           historyCount: empty ? 0 : 214, todayCount: empty ? 0 : 38, keys: sampleKeys())
     }
@@ -51,6 +53,7 @@ enum ScreenRenderer {
         ("exact-unavailable", .exactUnavailable(reason: "The app didn’t give Pluck its text for this area.")),
         ("copied", .copied(accessibilityOff: true)),
         ("copied-paste-failed", .copied(accessibilityOff: false)),
+        ("copied-again", .copiedAgain(detail: "4 lines")),
         ("failed", .failed("The screen capture could not be read."))
     ]
 

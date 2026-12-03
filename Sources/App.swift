@@ -121,8 +121,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     private var statusMenu: NSMenu!
     /// The app that was in front when the panel opened: where its Paste goes.
     private var panelTarget: NSRunningApplication?
-    /// Pluck's own last capture, for the panel's "last plucked" card.
-    private var lastPluck: LastPluck?
     /// The text behind the pop-up's Show text and Copy read text buttons.
     private var hudText: String?
     private var readingCard: DispatchWorkItem?
@@ -263,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         let now = Date()
         let keys = hotKeyCenter.registeredCombos.mapValues(\.display)
         return PanelModel(historyPaused: historyPaused, screenAccess: CGPreflightScreenCaptureAccess(),
-                          last: store.entries.first.map { LastCard.make(entry: $0, pluck: lastPluck, now: now) },
+                          last: store.entries.first.map { LastCard.make(entry: $0, now: now) },
                           historyCount: store.entries.count, todayCount: todayCount(store.entries, now: now), keys: keys)
     }
 
@@ -273,7 +271,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             copyAgain: { [weak self] in
                 guard let self, let entry = self.store.entries.first else { return }
                 self.menuPanel.close()
-                _ = self.restore(entry)
+                guard self.restore(entry) else { return }
+                self.capturePointer = nil
+                self.captureSelection = nil
+                self.showCard(.card(for: .copiedAgain(detail: entrySummary(entry))))
             },
             capture: { [weak self] action in
                 guard let self else { return }
@@ -526,8 +527,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     private enum CaptureOutcome {
-        /// `text`: what the pop-up's Show text shows. `exact`: app text (true), pixels (false), n/a (nil).
-        case copied(NSPasteboardItem, report: PluckReport, text: String?, exact: Bool?)
+        /// `text`: what the pop-up's Show text shows. `info`: what history records about the capture.
+        case copied(NSPasteboardItem, report: PluckReport, text: String?, info: CaptureInfo)
         case cancelled
         case exactCopyFailed(ExactCopyFailure)
         case failed(Error)
@@ -566,19 +567,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                     .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
                 let width = (size?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
                 let height = (size?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-                return .copied(item, report: .image(width: width, height: height, app: app), text: nil, exact: nil)
+                let mode: CaptureInfo.Mode = kind == .window ? .window : kind == .fullScreen ? .screen : .image
+                return .copied(item, report: .image(width: width, height: height, app: app), text: nil,
+                               info: CaptureInfo(mode: mode, exact: nil, width: width, height: height))
             }
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
             let result = try textItem(from: image, at: url, kind: kind) { stage(.table) }
             let text = result.item.string(forType: .string) ?? ""
             let report: PluckReport
+            var info: CaptureInfo
             if let tsv = result.tableTSV {
                 let size = tableSize(tsv: tsv)
                 report = .table(rows: size.rows, columns: size.columns, markdown: kind == .markdown)
+                info = CaptureInfo(mode: kind == .markdown ? .markdown : .table, exact: result.exact, rows: size.rows, columns: size.columns)
             } else {
                 report = .text(lines: lineCount(text), exact: result.exact, codeLike: result.codeLike, app: app)
+                let terminal = kind == .terminal || kind == .exactTerminal
+                info = CaptureInfo(mode: terminal ? .terminal : .text, exact: result.exact, monospaced: result.monospaced,
+                                   lines: lineCount(text))
             }
-            return .copied(result.item, report: report, text: text, exact: result.exact)
+            return .copied(result.item, report: report, text: text, info: info)
         } catch let error as ExactCopyFailure {
             return .exactCopyFailed(error)
         } catch {
@@ -596,13 +604,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         readingCard = nil
         var success = false
         switch outcome {
-        case let .copied(item, report, text, exact):
-            guard copyToClipboard(item) else { break }
+        case let .copied(item, report, text, info):
+            // History records how Pluck made it (same turn as the write, so it's this copy's entry).
+            guard copyToClipboard(item, capture: info) else { break }
             success = true
-            // Only if the copy just became the newest entry (an ignored front app skips history).
-            if !historyPaused, let newest = store.entries.first, abs(newest.date.timeIntervalSinceNow) < 2 {
-                lastPluck = LastPluck(entryKey: newest.key, app: report.app, exact: exact)
-            }
             hudText = text
             if general.playSound { NSSound(named: "Pop")?.play() }
             showCard(.card(for: report))
@@ -620,14 +625,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     @discardableResult
-    private func copyToClipboard(_ item: NSPasteboardItem) -> Bool {
+    private func copyToClipboard(_ item: NSPasteboardItem, capture: CaptureInfo? = nil) -> Bool {
         let board = NSPasteboard.general
         board.clearContents()
         guard board.writeObjects([item]) else {
             showCard(.card(for: .failed("Pluck couldn’t write to the clipboard.")))
             return false
         }
-        if !historyPaused { store.captureNow() }
+        if !historyPaused { store.captureNow(capture: capture) }
         return true
     }
 
@@ -642,6 +647,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         let exact: Bool
         /// Read from pixels and preformatted (code or terminal), where l/1 and O/0 can swap.
         var codeLike = false
+        /// Code or terminal text, read either way: history shows it monospaced.
+        var monospaced = false
         /// The table that was copied (as cells or as Markdown).
         var tableTSV: String?
     }
@@ -691,9 +698,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                       retry.string(forType: .string) == value, selectionIsUnchanged(image, in: rect) else {
                     throw failure("The selected screen region could not be matched to the original screenshot. Try leaving the cursor or live output outside the selection.")
                 }
-                return TextCapture(item: retry, exact: true)
+                return TextCapture(item: retry, exact: true, monospaced: true)
             }
-            return TextCapture(item: native, exact: true)
+            return TextCapture(item: native, exact: true, monospaced: true)
         }
         var table = optical.string(forType: tabularType)
         var verifiedGrid = false
@@ -726,9 +733,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                 return TextCapture(item: tablePasteItem(tsv: table), exact: verifiedGrid, tableTSV: table)
             }
         }
-        if let nativeText { return TextCapture(item: nativeText, exact: true) }
         let preformatted = optical.data(forType: .html).map { String(decoding: $0, as: UTF8.self).contains("<body><pre>") } ?? false
-        return TextCapture(item: optical, exact: false, codeLike: kind == .terminal || preformatted)
+        let code = kind == .terminal || preformatted
+        if let nativeText { return TextCapture(item: nativeText, exact: true, monospaced: code) }
+        return TextCapture(item: optical, exact: false, codeLike: code, monospaced: code)
     }
 
     private enum CaptureError: LocalizedError {

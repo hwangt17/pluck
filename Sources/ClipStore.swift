@@ -7,6 +7,30 @@ enum ClipKind: String, Codable {
     case tooBig
 }
 
+/// The app a copy came from (the front app, or the org.nspasteboard.source tag).
+struct ClipSource: Codable, Equatable {
+    var bundleID: String?
+    var name: String?
+}
+
+/// How Pluck made a copy, when Pluck made it. Copies from other apps have none.
+struct CaptureInfo: Codable, Equatable {
+    enum Mode: String, Codable {
+        case text, table, markdown, terminal, image, window, screen
+    }
+
+    var mode: Mode
+    /// The app's own text (true) or a reading of the pixels (false); nil when that doesn't apply (images).
+    var exact: Bool?
+    /// Code or terminal text: shown in a monospaced font.
+    var monospaced = false
+    var lines: Int?
+    var rows: Int?
+    var columns: Int?
+    var width: Int?
+    var height: Int?
+}
+
 struct ClipEntry: Codable {
     let id: UUID
     var date: Date
@@ -21,15 +45,19 @@ struct ClipEntry: Codable {
     let types: [[String]]
     /// Small entries keep their data in the index; larger ones live in blobs/<id>.plist.
     let inlineItems: [[String: Data]]?
+    /// Where the copy came from. Missing in entries saved by older builds.
+    var source: ClipSource?
+    /// How Pluck captured it, when Pluck did. Missing in older entries and in other apps' copies.
+    var capture: CaptureInfo?
     /// Lowercased, precomposed UTF-8 of the preview. Built once, never persisted.
     private(set) var searchKey: [UInt8] = []
 
     private enum CodingKeys: String, CodingKey {
-        case id, date, kind, preview, key, byteCount, types, inlineItems
+        case id, date, kind, preview, key, byteCount, types, inlineItems, source, capture
     }
 
     init(id: UUID = UUID(), date: Date, kind: ClipKind, preview: String, key: String, byteCount: Int,
-         types: [[String]], inlineItems: [[String: Data]]?) {
+         types: [[String]], inlineItems: [[String: Data]]?, source: ClipSource? = nil, capture: CaptureInfo? = nil) {
         self.id = id
         self.date = date
         self.kind = kind
@@ -38,6 +66,8 @@ struct ClipEntry: Codable {
         self.byteCount = byteCount
         self.types = types
         self.inlineItems = inlineItems
+        self.source = source
+        self.capture = capture
         searchKey = Self.searchBytes(preview)
     }
 
@@ -47,7 +77,24 @@ struct ClipEntry: Codable {
                   kind: try c.decode(ClipKind.self, forKey: .kind), preview: try c.decode(String.self, forKey: .preview),
                   key: try c.decode(String.self, forKey: .key), byteCount: try c.decode(Int.self, forKey: .byteCount),
                   types: try c.decode([[String]].self, forKey: .types),
-                  inlineItems: try c.decodeIfPresent([[String: Data]].self, forKey: .inlineItems))
+                  inlineItems: try c.decodeIfPresent([[String: Data]].self, forKey: .inlineItems),
+                  // Optional, and ignored when unreadable, so an index from any build still loads.
+                  source: (try? c.decodeIfPresent(ClipSource.self, forKey: .source)) ?? nil,
+                  capture: (try? c.decodeIfPresent(CaptureInfo.self, forKey: .capture)) ?? nil)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(date, forKey: .date)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(preview, forKey: .preview)
+        try c.encode(key, forKey: .key)
+        try c.encode(byteCount, forKey: .byteCount)
+        try c.encode(types, forKey: .types)
+        try c.encodeIfPresent(inlineItems, forKey: .inlineItems)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(capture, forKey: .capture)
     }
 
     /// Short text for a history row.
@@ -117,6 +164,7 @@ final class ClipStore {
     private let legacyURL: URL
     private let now: () -> Date
     private let frontmostBundleID: () -> String?
+    private let appName: (String) -> String?
     private let io = DispatchQueue(label: "Pluck.ClipStore.io", qos: .utility)
     private var timer: Timer?
     private var change: Int
@@ -128,11 +176,13 @@ final class ClipStore {
 
     init(board: NSPasteboard = .general, directory: URL? = nil, settings: HistorySettings = .standard,
          now: @escaping () -> Date = { Date() },
-         frontmostBundleID: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }) {
+         frontmostBundleID: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier },
+         appName: @escaping (String) -> String? = ClipStore.installedAppName) {
         self.board = board
         self.settings = settings
         self.now = now
         self.frontmostBundleID = frontmostBundleID
+        self.appName = appName
         change = board.changeCount
         let base = directory ?? AppFolders.history
         self.directory = base
@@ -161,19 +211,26 @@ final class ClipStore {
         timer = nil
     }
 
-    func captureNow() {
+    /// Records the clipboard if it changed since the last look. `capture` describes the copy when
+    /// Pluck itself just made it (same main-thread turn as the write). Returns the entry this call
+    /// added, or nil when nothing was recorded (unchanged, paused, skipped or ignored).
+    @discardableResult
+    func captureNow(capture: CaptureInfo? = nil) -> ClipEntry? {
         let version = board.changeCount
-        guard change != version else { return }
+        guard change != version else { return nil }
         change = version
-        guard !settings.historyPaused, let originals = board.pasteboardItems, !originals.isEmpty else { return }
+        guard !settings.historyPaused, let originals = board.pasteboardItems, !originals.isEmpty else { return nil }
         // Legacy names such as "Pasteboard generator type" show up only in the board's own type list.
         let allTypes = Set(originals.flatMap { $0.types.map(\.rawValue) } + (board.types ?? []).map(\.rawValue))
-        guard allTypes.isDisjoint(with: Self.skipMarkers) else { return }
-        if settings.skipUniversalClipboard, allTypes.contains(Self.universalClipboardType) { return }
+        guard allTypes.isDisjoint(with: Self.skipMarkers) else { return nil }
+        if settings.skipUniversalClipboard, allTypes.contains(Self.universalClipboardType) { return nil }
         let sourceType = NSPasteboard.PasteboardType(Self.sourceType)
         let tagged = allTypes.contains(Self.sourceType)
             ? originals.lazy.compactMap { $0.string(forType: sourceType) }.first { !$0.isEmpty } : nil
-        if let source = tagged ?? frontmostBundleID(), settings.ignoredBundleIDs.contains(source) { return }
+        let sourceID = tagged ?? frontmostBundleID()
+        if let sourceID, settings.ignoredBundleIDs.contains(sourceID) { return nil }
+        // Pluck's own windows (History's Markdown copy, Settings) aren't a source worth showing.
+        let source = sourceID.flatMap { Self.ownBundleIDs.contains($0) ? nil : ClipSource(bundleID: $0, name: appName($0)) }
 
         let cap = maxEntryBytes
         var copies = [[String: Data]]()
@@ -190,15 +247,37 @@ final class ClipStore {
                 if size > cap { tooBig = true; break reading }
                 copy[type.rawValue] = data
             }
-            guard !copy.isEmpty else { return }
+            guard !copy.isEmpty else { return nil }
             copies.append(copy)
         }
-        guard board.changeCount == version else { return }
+        guard board.changeCount == version else { return nil }
+        var entry: ClipEntry
+        var blob: [[String: Data]]?
         if tooBig {
-            insert(Self.placeholder(types: originals[0].types.map(\.rawValue), size: size, date: now()), blob: nil)
+            entry = Self.placeholder(types: originals[0].types.map(\.rawValue), size: size, date: now())
         } else if let made = Self.makeEntry(items: copies, date: now()) {
-            insert(made.entry, blob: made.blob)
+            entry = made.entry
+            blob = made.blob
+            entry.capture = capture
+        } else {
+            return nil
         }
+        entry.source = source
+        insert(entry, blob: blob)
+        return entries.first { $0.id == entry.id }
+    }
+
+    /// Pluck's bundle ids (this build and the ScreenCopy name).
+    static let ownBundleIDs: Set<String> = [AppFolders.bundleID, AppFolders.legacyBundleID]
+
+    /// The name Finder shows for an installed app, or nil.
+    static func installedAppName(_ bundleID: String) -> String? {
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName {
+            return running
+        }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 
     // MARK: Entries
@@ -215,6 +294,19 @@ final class ClipStore {
         guard entry.isStoredAsBlob else { return nil }
         let url = blobURL(entry.id)
         return io.sync { try? Self.readBlob(url) }
+    }
+
+    /// `items(for:)` read on a background queue (for thumbnails and file checks); `done` runs on the
+    /// main queue. Safe to call from the main thread: it only reads the entry value and blob files.
+    func loadItems(for entry: ClipEntry, queue: DispatchQueue = .global(qos: .utility), done: @escaping ([[String: Data]]?) -> Void) {
+        if let inline = entry.inlineItems { done(inline); return }
+        guard entry.isStoredAsBlob else { done(nil); return }
+        let url = blobURL(entry.id), io = self.io
+        queue.async {
+            // Through `io`, so a blob still being written is read after the write.
+            let items = io.sync { try? Self.readBlob(url) }
+            DispatchQueue.main.async { done(items) }
+        }
     }
 
     /// Puts the entry back on the pasteboard and moves it to the top of the history.
