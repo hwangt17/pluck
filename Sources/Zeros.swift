@@ -155,11 +155,12 @@ extension GlyphInk {
             let a = counters[0], b = counters[1]
             let dx = abs(a.x - b.x), dy = abs(a.y - b.y)
             guard dy >= Double(height) * 0.15 else { return nil }
+            // Below 12 px an 8's waist does not show, and a slashed zero's steep slash
+            // (Menlo, SF Mono at 1x) looks like one: only a clearly diagonal split counts.
+            if height < 12 { return dx >= Double(width) * 0.25 && dx >= 2 ? .markedZero : (standsTall ? .tall : nil) }
             // A slash leaves diagonal halves (steep in Menlo: dx can be a sixth of
             // the width) and no waist; an 8 stacks its counters over a waist.
             if waist <= 0.85 { return dx < Double(width) * 0.15 && dy >= Double(height) * 0.3 ? .eight : (standsTall ? .tall : nil) }
-            // Below 12 px an 8's waist does not show; only a clearly diagonal split counts.
-            if height < 12 { return dx >= Double(width) * 0.25 && dx >= 2 ? .markedZero : (standsTall ? .tall : nil) }
             return dx >= Double(width) * 0.1 || waist > 0.9 ? .markedZero : nil
         default:
             return standsTall && !counters.isEmpty ? .tall : nil

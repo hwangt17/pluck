@@ -2,7 +2,7 @@ import AppKit
 
 // Run: ./test.sh
 @main enum ZerosTests {
-    static func render(_ lines: [String], font: NSFont, scale: CGFloat) -> CGImage {
+    static func render(_ lines: [String], font: NSFont, scale: CGFloat, dark: Bool = false) -> CGImage {
         let size = font.pointSize, width: CGFloat = 640
         let height = CGFloat(lines.count) * size * 1.5 + 30
         let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
@@ -10,11 +10,11 @@ import AppKit
         context.scaleBy(x: scale, y: scale)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        NSColor.white.setFill()
+        (dark ? NSColor(white: 0.12, alpha: 1) : NSColor.white).setFill()
         NSRect(x: 0, y: 0, width: width, height: height).fill()
         for (index, line) in lines.enumerated() {
             (line as NSString).draw(at: NSPoint(x: 14, y: height - 15 - CGFloat(index + 1) * size * 1.5),
-                                    withAttributes: [.font: font, .foregroundColor: NSColor.black])
+                                    withAttributes: [.font: font, .foregroundColor: dark ? NSColor(white: 0.9, alpha: 1) : NSColor.black])
         }
         NSGraphicsContext.restoreGraphicsState()
         return context.makeImage()!
@@ -60,6 +60,14 @@ import AppKit
         let small = ["return 0", "exit 0", "1000000", "v1.0.0", "$ ls -la ~/code"]
         let got = try recognizeTerminalCapture(render(small, font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), scale: 1)).string(forType: .string) ?? ""
         precondition(got == small.joined(separator: "\n"), "SF Mono 1x:\n\(got)")
+        // 1x Menlo and SF Mono on a dark terminal: a slashed zero's steep slash is no 8's waist (`4950` came out `4958`).
+        let numbers = ["(3, 12) 4950", "listen on 8080 and 80", "since v2.4.0 and 0.04%", "from $1,250,000 to 1.9"]
+        for font in [NSFont(name: "Menlo-Regular", size: 11)!, NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)] {
+            let text = try recognizeCapture(render(numbers, font: font, scale: 1, dark: true), asTable: false).string(forType: .string) ?? ""
+            for number in ["4950", "8080", "v2.4.0", "0.04%", "1,250,000"] {
+                precondition(text.contains(number), "\(font.fontName) 1x lost \(number): \(text)")
+            }
+        }
         // Danish prose keeps Ø and ø.
         for scale: CGFloat in [1, 2] {
             let prose = try recognizeCapture(render(["Ørsted og Søren går til Østerbro."], font: NSFont.systemFont(ofSize: 14), scale: scale), asTable: false)
