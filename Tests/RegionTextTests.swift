@@ -94,6 +94,18 @@ final class FakeSource: RegionTextSource {
         skipped.gaps["Top line of text|Bottom line of text"] = "\nmiddle line\n"
         precondition(read(skipped, [row("Top line of text", 0), row("Bottom line of text", 2)]).text == "Top line of text\nBottom line of text")
 
+        // Code in a <pre>: indentation the app has after a break stays, relative to the first line.
+        var body = line("return value", row: 1)
+        body.leading = "    "
+        var head = line("func example() {", row: 0)
+        head.leading = "  "
+        let code = FakeSource([head, body, line("}", row: 2, width: 10)])
+        code.gaps["func example() {|return value"] = "\n"
+        code.gaps["return value|}"] = "\n  "
+        let indented = read(code, [row("func example() {", 0), row("return value", 1), row("}", 2, width: 8)])
+        precondition(indented.text == "func example() {\n  return value\n}", "code: \(indented)")
+        precondition(sourceIndent(" ") == "" && sourceIndent("\t") == "\t" && sourceIndent(" x") == "")
+
         // Soft hyphens and zero-width spaces never reach the clipboard.
         let hidden = FakeSource([line("hyphen\u{00AD}ation zero\u{200B}width", row: 0)])
         precondition(read(hidden, [row("hyphenation zerowidth", 0)]).text == "hyphenation zerowidth")
