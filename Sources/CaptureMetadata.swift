@@ -177,3 +177,26 @@ func samePixels(_ left: CGImage, _ right: CGImage) -> Bool {
     guard let a = raster(left), let b = raster(right), let p = a.data, let q = b.data else { return false }
     return memcmp(p, q, a.bytesPerRow * a.height) == 0
 }
+
+/// The window a capture was taken from: the frontmost ordinary window (layer 0) under the capture's
+/// center that isn't `excluding`'s. `windows`: CGWindowListCopyWindowInfo's list, front to back, in
+/// the same top-left global points as the capture.
+func windowUnder(_ capture: CGRect, windows: [[String: Any]], excluding pid: pid_t) -> (pid: pid_t, bounds: CGRect)? {
+    let center = CGPoint(x: capture.midX, y: capture.midY)
+    for window in windows {
+        guard (window[kCGWindowLayer as String] as? Int) == 0,
+              let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, owner != pid,
+              let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
+              bounds.width > 0, bounds.contains(center) else { continue }
+        return (owner, bounds)
+    }
+    return nil
+}
+
+/// A terminal window's content area relative to a capture inside it (both in global points), for
+/// `recognizeCapture`. `rightChrome`: space the window keeps at its right edge, such as a scroll bar.
+func terminalWindowPlace(window: CGRect, capture: CGRect, rightChrome: CGFloat = 0) -> TerminalWindow? {
+    guard capture.width > 0, window.width > rightChrome, window.intersects(capture) else { return nil }
+    return TerminalWindow(left: (window.minX - capture.minX) / capture.width,
+                          right: (window.maxX - rightChrome - capture.minX) / capture.width)
+}

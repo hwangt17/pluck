@@ -70,6 +70,23 @@ enum CaptureMetadataTests {
                      == CGRect(x: -1920, y: 982 - (682 + 1080), width: 1920, height: 1080))
         precondition(screenCaptureRect(containing: CGPoint(x: 1512, y: 982), screenFrames: [mainScreen]) == mainScreen, "top-right corner counts")
         precondition(screenCaptureRect(containing: CGPoint(x: 5000, y: 0), screenFrames: [mainScreen]) == nil)
+
+        // ⌥C over a terminal: the window under the capture, front to back, never Pluck's own or a menu bar item.
+        func entry(_ pid: Int32, _ layer: Int, _ rect: CGRect) -> [String: Any] {
+            [kCGWindowOwnerPID as String: NSNumber(value: pid), kCGWindowLayer as String: layer,
+             kCGWindowBounds as String: rect.dictionaryRepresentation as NSDictionary]
+        }
+        let terminalFrame = CGRect(x: 100, y: 80, width: 1200, height: 700)
+        let windows = [entry(1, 25, CGRect(x: 0, y: 0, width: 2000, height: 30)), entry(42, 0, CGRect(x: 300, y: 300, width: 200, height: 200)),
+                       entry(7, 0, terminalFrame), entry(9, 0, CGRect(x: 0, y: 0, width: 1800, height: 1100))]
+        let capture = CGRect(x: 120, y: 200, width: 800, height: 300)
+        precondition(windowUnder(capture, windows: windows, excluding: 42).map { [$0.pid] == [7] && $0.bounds == terminalFrame } == true)
+        precondition(windowUnder(CGRect(x: 1500, y: 900, width: 10, height: 10), windows: windows, excluding: 42)?.pid == 9)
+        precondition(windowUnder(CGRect(x: 5000, y: 5000, width: 10, height: 10), windows: windows, excluding: 42) == nil)
+        // In the capture's normalized x: the window starts 20 pt before it and ends (less a 15 pt scroll bar) 365 pt after it.
+        precondition(terminalWindowPlace(window: terminalFrame, capture: capture, rightChrome: 15)
+                     == TerminalWindow(left: -20.0 / 800, right: (1300.0 - 15 - 120) / 800))
+        precondition(terminalWindowPlace(window: terminalFrame, capture: CGRect(x: 1500, y: 0, width: 50, height: 50)) == nil)
         print("Coordinate conversion and source-text validation passed")
     }
 }

@@ -671,11 +671,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var lineBoxes: [CGRect] = []
         var wordBoxes: [CGRect] = []
         let recordLines: ([CGRect]) -> Void = { lineBoxes = $0 }
+        // Copy Text over a terminal: rows Claude Code or the terminal wrapped at the window's width go back together.
+        let terminal = kind == .text ? terminalWindow(around: url) : nil
+        var terminalColumns: Int?
         let optical: NSPasteboardItem
         do {
             optical = (kind == .terminal || kind == .exactTerminal)
                 ? try recognizeTerminalCapture(image, reportLines: recordLines)
-                : try recognizeCapture(image, asTable: kind == .table || kind == .markdown, reportWords: { wordBoxes = $0 }, reportLines: recordLines)
+                : try recognizeCapture(image, asTable: kind == .table || kind == .markdown, terminal: terminal, reportWords: { wordBoxes = $0 },
+                                       reportLines: recordLines, reportColumns: { terminalColumns = $0 })
         } catch RecognitionError.noText {
             // Vision may return no observation for a single period or semicolon.
             guard kind == .text || kind == .terminal || kind == .exactTerminal, AXIsProcessTrusted(),
@@ -748,8 +752,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let preformatted = optical.data(forType: .html).map { String(decoding: $0, as: UTF8.self).contains("<body><pre>") } ?? false
         let code = kind == .terminal || preformatted
-        if let nativeText { return TextCapture(item: nativeText, exact: true, monospaced: code) }
+        if let nativeText {
+            // The app's own rows, wrapped the same way: the same fix, with the width the pixels gave.
+            if let terminalColumns, let value = nativeText.string(forType: .string),
+               let fix = CopyFormat.fix(value, context: FormatContext(paneWidths: [terminalColumns])),
+               fix.changes.contains(where: { $0.hasPrefix("Joined ") }) {
+                return TextCapture(item: preformattedItem(fix.text), exact: true, monospaced: true)
+            }
+            return TextCapture(item: nativeText, exact: true, monospaced: code)
+        }
         return TextCapture(item: optical, exact: false, codeLike: code, monospaced: code)
+    }
+
+    /// The terminal window a capture was taken in (Terminal, iTerm2, Ghostty…), as `recognizeCapture`
+    /// wants it, or nil when the window under it isn't a terminal's. Window bounds need no permission.
+    private func terminalWindow(around url: URL) -> TerminalWindow? {
+        guard let rect = captureRectangle(at: url),
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let window = windowUnder(rect, windows: list, excluding: ProcessInfo.processInfo.processIdentifier),
+              TerminalCopy.isTerminal(NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier) else { return nil }
+        // Scroll bars that always show take their width from the window's right side.
+        let scroller = NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return terminalWindowPlace(window: window.bounds, capture: rect, rightChrome: scroller)
     }
 
     private enum CaptureError: LocalizedError {

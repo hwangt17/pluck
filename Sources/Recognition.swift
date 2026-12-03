@@ -909,7 +909,11 @@ private func keepingFullRows(_ literal: [OCRLine], corrected: [OCRLine]) -> [OCR
 }
 
 /// Recognizes a captured image locally and returns pasteboard representations.
-func recognizeCapture(_ image: CGImage, asTable: Bool, reportWords: ([CGRect]) -> Void = { _ in }, reportLines: ([CGRect]) -> Void = { _ in }) throws -> NSPasteboardItem {
+/// `terminal`: the terminal window the capture came from, when known; monospaced rows that a
+/// program (Claude Code) or the terminal wrapped at the window's width are then joined back.
+/// `reportColumns`: the window's width in cells, when `terminal` is given and the text is monospaced.
+func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow? = nil, reportWords: ([CGRect]) -> Void = { _ in },
+                      reportLines: ([CGRect]) -> Void = { _ in }, reportColumns: (Int) -> Void = { _ in }) throws -> NSPasteboardItem {
     var lines = try recognizedLines(in: image)
     let original = lines
     let monospaced = !asTable && isMonospaced(lines)
@@ -939,6 +943,12 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, reportWords: ([CGRect]) -
                 let body = "<table>\n" + rows.map { "<tr>" + $0.components(separatedBy: "\t").map { "<td>" + escapeHTML($0) + "</td>" }.joined() + "</tr>" }
                     .joined(separator: "\n") + "\n</table>"
                 return pasteboardItem(plain: tsv, htmlBody: body, table: true, monospaced: false)
+            }
+        }
+        if let terminal {
+            if let place = terminalColumns(lines, grid: gridMetrics(lines), window: terminal) { reportColumns(place.columns) }
+            if let reflowed = reflowedTerminalText(lines, window: terminal) {
+                return pasteboardItem(plain: reflowed, htmlBody: "<pre>\(escapeHTML(reflowed))</pre>", table: false, monospaced: true)
             }
         }
         return pasteboardItem(plain: text, htmlBody: "<pre>\(escapeHTML(text))</pre>", table: false, monospaced: true)
@@ -1023,19 +1033,31 @@ func recognizeTerminalCapture(_ image: CGImage, reportLines: ([CGRect]) -> Void 
     }
     reportLines(lines.map(\.box))
     let grid = gridMetrics(lines)
+    // Every screen row stays a row: terminals hard-wrap, and joining aligned
+    // rows folds listings and tables into one line.
+    return preformattedItem(screenRows(lines, grid: grid).joined(separator: "\n"))
+}
+
+/// One string per screen row, blank rows included, each word at its character cell.
+private func screenRows(_ lines: [OCRLine], grid: Grid) -> [String] {
     let rowSteps = zip(lines, lines.dropFirst()).map { $0.box.midY - $1.box.midY }.sorted()
     let heights = lines.map { $0.box.height }.sorted()
     let typicalHeight = heights[heights.count / 2]
     let rowStep = max(typicalHeight, min(rowSteps.first ?? typicalHeight, typicalHeight * 1.65))
-    // Every screen row stays a row: terminals hard-wrap, and joining aligned
-    // rows folds listings and tables into one line.
-    let text = lines.enumerated().map { index, line -> String in
-        let result = gridText(line, grid: grid)
-        guard index > 0, rowStep > 0 else { return result }
-        let distance = lines[index - 1].box.midY - line.box.midY
-        let breaks = min(100, max(1, Int((distance / rowStep).rounded())))
-        return String(repeating: "\n", count: breaks) + result
-    }.joined()
+    var rows: [String] = []
+    for (index, line) in lines.enumerated() {
+        if index > 0, rowStep > 0 {
+            let distance = lines[index - 1].box.midY - line.box.midY
+            let breaks = min(100, max(1, Int((distance / rowStep).rounded())))
+            rows += Array(repeating: "", count: breaks - 1)
+        }
+        rows.append(gridText(line, grid: grid))
+    }
+    return rows
+}
+
+/// Monospaced text as plain text, `<pre>` HTML and monospaced RTF.
+func preformattedItem(_ text: String) -> NSPasteboardItem {
     let html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre>\(escapeHTML(text))</pre></body></html>"
     let item = NSPasteboardItem()
     item.setString(text, forType: .string)
@@ -1045,4 +1067,60 @@ func recognizeTerminalCapture(_ image: CGImage, reportLines: ([CGRect]) -> Void 
         item.setData(rtf, forType: .rtf)
     }
     return item
+}
+
+// MARK: - Terminal windows
+
+/// The terminal window around a capture: the left and right edges of its content area in the
+/// capture's normalized x (0 is the capture's left edge, 1 its right; the window can reach past both).
+struct TerminalWindow: Equatable {
+    var left: CGFloat
+    var right: CGFloat
+}
+
+/// Where a capture's character grid sits in its terminal window: the window's width in cells and
+/// the window column of the capture's leftmost text.
+struct TerminalColumns: Equatable {
+    var columns: Int
+    var firstColumn: Int
+}
+
+/// The grid's place in the window. A terminal draws its cells from a small inset, under one cell
+/// wide (Terminal, iTerm2, Ghostty, kitty, Alacritty), so the text's leftmost cell is the whole
+/// cells between the window's edge and the text, and the same inset on the right leaves the
+/// window's width in cells. A scroll bar or a window resized between cells only adds space at the
+/// right, which at most overstates the width by a cell or two; CopyFormat's wrap test allows for that.
+private func terminalColumns(_ lines: [OCRLine], grid: Grid, window: TerminalWindow) -> TerminalColumns? {
+    let cell = grid.charWidth
+    guard cell > 0, window.right - window.left > cell * 20 else { return nil }
+    // Vision pads a word's box by about the same on both sides (a third of a cell in SF Mono and
+    // Menlo at 1x and 2x), so the cell starts half the padding after the box. A little slack lets
+    // an inset of almost nothing round to its own cell.
+    let offset = (grid.origin + grid.padding / 2 - window.left) / cell
+    guard offset > -0.5 else { return nil }
+    let first = max(0, Int((offset + 0.15).rounded(.down)))
+    let inset = max(0, offset - CGFloat(first)) * cell
+    let columns = Int(((window.right - window.left - 2 * inset) / cell).rounded())
+    guard columns >= 20, columns <= 2000 else { return nil }
+    return TerminalColumns(columns: columns, firstColumn: first)
+}
+
+/// Monospaced rows put back the way a terminal program meant them: the rows at their window
+/// columns go through CopyFormat (Claude Code's word wraps, a terminal's hard wraps). Nil unless
+/// it joined some rows; the text's common indentation goes, as in Pluck's other output.
+private func reflowedTerminalText(_ lines: [OCRLine], window: TerminalWindow) -> String? {
+    guard lines.count >= 2 else { return nil }
+    let grid = gridMetrics(lines)
+    guard let place = terminalColumns(lines, grid: grid, window: window) else { return nil }
+    let margin = String(repeating: " ", count: place.firstColumn)
+    let rows = screenRows(lines, grid: grid).map { $0.isEmpty ? $0 : margin + $0 }
+    // A row past the window's edge means the grid or the window was misread.
+    let widest = rows.map { terminalWidth($0) }.max() ?? 0
+    guard widest <= place.columns + 1 else { return nil }
+    let columns = max(place.columns, widest)
+    guard let fix = CopyFormat.fix(rows.joined(separator: "\n"), context: FormatContext(paneWidths: [columns])),
+          fix.changes.contains(where: { $0.hasPrefix("Joined ") }) else { return nil }
+    let fixed = fix.text.components(separatedBy: "\n")
+    let indent = fixed.filter { !$0.allSatisfy { $0 == " " } }.map { $0.prefix { $0 == " " }.count }.min() ?? 0
+    return fixed.map { String($0.dropFirst(min(indent, $0.prefix { $0 == " " }.count))) }.joined(separator: "\n")
 }
