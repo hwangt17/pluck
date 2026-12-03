@@ -1,0 +1,392 @@
+import AppKit
+import ApplicationServices
+
+// Exact text from web content under a selection: Safari, Mail, Chrome-family browsers and
+// Electron apps, whose text lives in an AXWebArea that `nativeTextCapture` can't read (each run
+// is its own element). Each OCR row is an anchor: the app's text marker at the row's centre gives
+// the visual line under it, its text as the app has it and its glyph bounds. A line is used only
+// when its bounds sit inside the selection and its text agrees with the pixels' reading of that
+// row; anything else, or a missed time budget, leaves the OCR text in place.
+//
+// The decisions (bounds, line merging, joins, the per-line gate, the budget) are pure and run on
+// a `RegionTextSource`, so tests drive them with fakes; `WebAreaTextSource` is the live reader.
+
+/// One visual line of an app's text, as the app reports it.
+struct SourceLine {
+    /// The line's characters as the app has them, without leading or trailing whitespace.
+    var text: String
+    /// Whitespace the app keeps around `text` on this line (newlines included).
+    var leading = ""
+    var trailing = ""
+    /// Screen bounds (points, top-left origin) of `text`'s glyphs.
+    var bounds: CGRect
+    /// Opaque handles for gap queries (text markers in the live reader).
+    var start: AnyObject?
+    var end: AnyObject?
+}
+
+protocol RegionTextSource {
+    /// The visual line under `point`, or nil when the app can't say (or ran out of time).
+    func line(at point: CGPoint) -> SourceLine?
+    /// The text the app has from the end of `first` to the start of `second`, or nil.
+    func gap(from first: SourceLine, to second: SourceLine) -> String?
+}
+
+/// An overall time limit for one read. `now` is injectable so tests can make a call "slow".
+struct ReadBudget {
+    let deadline: TimeInterval
+    let now: () -> TimeInterval
+
+    init(seconds: TimeInterval, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.now = now
+        deadline = now() + seconds
+    }
+
+    var remaining: TimeInterval { deadline - now() }
+    var expired: Bool { remaining <= 0 }
+    /// Each AX call may take at most this long: 0.25 s, less near the deadline.
+    var callTimeout: Float { Float(min(0.25, max(0.02, remaining))) }
+}
+
+/// What happened to the app's own text for one capture (also what the accuracy log records).
+enum RegionVerdict: String, Codable {
+    /// It agreed with the pixels and was copied.
+    case used
+    /// It was read but disagreed with the pixels' reading; the OCR text was copied.
+    case disagreed
+    /// A line the app reported reaches outside the selection.
+    case outside
+    /// The read missed its time budget.
+    case slow
+    /// The app has no readable text here (not a web area, refused, unsupported attribute).
+    case unsupported
+    /// The screen changed between the capture and the read.
+    case changed
+}
+
+struct RegionRead {
+    /// The text to copy, only when every check passed.
+    var text: String?
+    /// What the app's text read as, when it was read from inside the selection (for the log).
+    var candidate: String?
+    var verdict: RegionVerdict
+}
+
+/// Characters a page keeps but never shows: soft hyphens, zero-width spaces, BOMs.
+func visibleSourceText(_ text: String) -> String {
+    text.filter { !["\u{00AD}", "\u{200B}", "\u{FEFF}"].contains($0) }
+}
+
+/// True when a line's glyph bounds sit inside the selection. The slack is a fraction of a glyph:
+/// advance boxes reach a little past the ink a selection is drawn around, and line boxes include
+/// the font's ascent and descent.
+func lineFitsSelection(_ bounds: CGRect, _ selection: CGRect) -> Bool {
+    guard !bounds.isNull, !bounds.isInfinite, bounds.width > 0, bounds.height > 0, bounds.height < 400 else { return false }
+    let sx = min(2, bounds.height * 0.15), sy = bounds.height * 0.3
+    return bounds.minX >= selection.minX - sx && bounds.maxX <= selection.maxX + sx
+        && bounds.minY >= selection.minY - sy && bounds.maxY <= selection.maxY + sy
+}
+
+/// The same visual line reported twice (Vision split a row into two anchors).
+func isSameSourceLine(_ a: SourceLine, _ b: SourceLine) -> Bool {
+    a.text == b.text && abs(a.bounds.minX - b.bounds.minX) < 1 && abs(a.bounds.minY - b.bounds.minY) < 1
+        && abs(a.bounds.maxX - b.bounds.maxX) < 1
+}
+
+/// What goes between two lines: the app's own whitespace between them decides. A newline in it
+/// is a line or paragraph break (at most a blank line), other whitespace is a soft wrap (one
+/// space), nothing at all is a word the page wrapped mid-way (a URL, CJK text). Lines that aren't
+/// next to each other in the app's text (another column, text between them the pixels didn't
+/// show) go on new lines.
+func sourceJoin(_ a: SourceLine, _ b: SourceLine, gap: String?) -> String {
+    guard b.bounds.minY >= a.bounds.minY - a.bounds.height * 0.3, let gap else { return "\n" }
+    let between = a.trailing + gap + b.leading
+    guard between.count <= 200, between.allSatisfy(\.isWhitespace) else { return "\n" }
+    let newlines = between.filter(\.isNewline).count
+    if newlines > 0 { return String(repeating: "\n", count: min(newlines, 2)) }
+    return between.isEmpty ? "" : " "
+}
+
+/// Text for the per-line gate: whitespace runs as one space, quote and dash variants as one,
+/// and OCR's l/1/I/| and O/0/o look-alikes folded.
+private func gateCharacters(_ text: String) -> [Character] {
+    var out: [Character] = []
+    for character in text {
+        if character.isWhitespace {
+            if let last = out.last, last != " " { out.append(" ") }
+            continue
+        }
+        switch character {
+        case "‘", "’", "‚", "′", "`": out.append("'")
+        case "“", "”", "„", "″": out.append("\"")
+        case "–", "—", "−": out.append("-")
+        default: out.append(confusableCanonical(character))
+        }
+    }
+    if out.last == " " { out.removeLast() }
+    return out
+}
+
+/// Levenshtein distance, or `limit + 1` as soon as it must exceed `limit`.
+func boundedEditDistance(_ a: [Character], _ b: [Character], limit: Int) -> Int {
+    if abs(a.count - b.count) > limit { return limit + 1 }
+    if a.isEmpty || b.isEmpty { return max(a.count, b.count) }
+    var previous = Array(0...b.count)
+    var current = [Int](repeating: 0, count: b.count + 1)
+    for i in 1...a.count {
+        current[0] = i
+        var rowMin = i
+        for j in 1...b.count {
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+            rowMin = min(rowMin, current[j])
+        }
+        if rowMin > limit { return limit + 1 }
+        swap(&previous, &current)
+    }
+    return previous[b.count]
+}
+
+/// The stricter gate this path adds on top of `agreesWithCapture`: one app line against the
+/// pixels' reading of the same row. Spaces count (two runs read as one word fail), a few
+/// misread characters pass (the reason to prefer the app's text), and an extra or missing word
+/// (hidden text in the line, a clipped edge) fails.
+func sourceLineAgrees(_ source: String, _ optical: String) -> Bool {
+    let a = gateCharacters(source), o = gateCharacters(optical)
+    guard !a.isEmpty, !o.isEmpty, a.count <= 2000, o.count <= 2000 else { return false }
+    let longest = max(a.count, o.count)
+    guard abs(a.count - o.count) <= max(2, longest * 6 / 100) else { return false }
+    // Vision rarely splits or merges words in prose: a different word count is a different line
+    // (or runs the app joined without their space), except one slip in a long line.
+    let words = (a.split(separator: " ").count, o.split(separator: " ").count)
+    guard abs(words.0 - words.1) <= max(words.0, words.1) / 10 else { return false }
+    let limit = max(1, longest * 8 / 100)
+    return boundedEditDistance(a, o, limit: limit) <= limit
+}
+
+/// Reads the app's text for a selection, one OCR row at a time. `rows` are the OCR rows in the
+/// order the OCR text has them, as screen rectangles with what OCR read in each.
+func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(box: CGRect, text: String)],
+                    budget: ReadBudget) -> RegionRead {
+    guard (1...80).contains(rows.count), !selection.isNull, !selection.isInfinite, !selection.isEmpty else {
+        return RegionRead(verdict: .unsupported)
+    }
+    var groups: [(line: SourceLine, optical: [String])] = []
+    for row in rows {
+        guard !budget.expired else { return RegionRead(verdict: .slow) }
+        guard !row.box.isEmpty, !row.box.isInfinite, selection.insetBy(dx: -1, dy: -1).contains(row.box) else {
+            return RegionRead(verdict: .unsupported)
+        }
+        let anchor = CGPoint(x: row.box.midX, y: row.box.midY)
+        let found = source.line(at: anchor)
+        // A call that came back after the deadline counts as slow, whatever it returned.
+        guard !budget.expired else { return RegionRead(verdict: .slow) }
+        guard var line = found else { return RegionRead(verdict: .unsupported) }
+        line.text = visibleSourceText(line.text)
+        guard !line.text.isEmpty else { return RegionRead(verdict: .unsupported) }
+        // The line must be the one under the anchor, not the nearest text somewhere else.
+        let slack = line.bounds.height * 0.3
+        guard line.bounds.insetBy(dx: -slack, dy: -slack).contains(anchor) else { return RegionRead(verdict: .unsupported) }
+        guard lineFitsSelection(line.bounds, selection) else { return RegionRead(verdict: .outside) }
+        if let last = groups.last, isSameSourceLine(last.line, line) {
+            groups[groups.count - 1].optical.append(row.text)
+            continue
+        }
+        // The same line again after another: the rows and the app's lines don't line up.
+        guard !groups.contains(where: { isSameSourceLine($0.line, line) }) else { return RegionRead(verdict: .unsupported) }
+        groups.append((line, [row.text]))
+    }
+    var text = ""
+    for (index, group) in groups.enumerated() {
+        if index > 0 {
+            let previous = groups[index - 1].line
+            guard !budget.expired else { return RegionRead(verdict: .slow) }
+            let gap = group.line.bounds.minY >= previous.bounds.minY - previous.bounds.height * 0.3
+                ? source.gap(from: previous, to: group.line) : nil
+            guard !budget.expired else { return RegionRead(verdict: .slow) }
+            text += sourceJoin(previous, group.line, gap: gap.map(visibleSourceText))
+        }
+        text += group.line.text
+    }
+    for group in groups where !sourceLineAgrees(group.line.text, group.optical.joined(separator: " ")) {
+        return RegionRead(candidate: text, verdict: .disagreed)
+    }
+    return RegionRead(text: text, candidate: text, verdict: .used)
+}
+
+// MARK: - Accessibility switches
+
+/// Electron apps build their accessibility tree only when asked. `AXManualAccessibility` is
+/// Electron's switch for that; it has none of `AXEnhancedUserInterface`'s side effects.
+///
+/// Never switched:
+/// - Chrome, Arc, Brave, Edge: Chrome only listens to `AXEnhancedUserInterface`, which turns on
+///   its full screen-reader mode for every tab until Chrome quits (2 s after the request) and
+///   makes AppKit animate the app's window moves, which window managers fight. Pluck reads their
+///   text only when their tree is already on (VoiceOver or another assistant turned it on).
+/// - VS Code and other editors: turning it on switches VS Code into screen-reader mode (and
+///   asks about it), and the editor shows only a few lines to accessibility anyway.
+enum AccessibilitySwitch {
+    static let attribute = "AXManualAccessibility"
+    /// Electron apps where the switch is worth its cost: chat and notes, mostly prose.
+    static let electronApps: Set<String> = ["com.tinyspeck.slackmacgap", "com.hnc.Discord", "notion.id"]
+
+    static func attribute(for bundleID: String?) -> String? {
+        guard let bundleID, electronApps.contains(bundleID) else { return nil }
+        return attribute
+    }
+}
+
+/// Turns an app's switch on once per launch of that app: the first ⌥C over it, never before.
+/// Remembered per process (pid and launch time, so a reused pid isn't mistaken for the old app).
+final class AccessibilitySwitchMemory {
+    private var done: Set<String> = []
+    private let lock = NSLock()
+
+    /// Returns true when the switch was turned on by this call (the app's tree is still being
+    /// built, so this capture won't get its text). `read`/`write` talk to the app.
+    @discardableResult
+    func prepare(pid: pid_t, launched: Date?, bundleID: String?, allowed: Bool,
+                 read: (String) -> Bool?, write: (String) -> Bool) -> Bool {
+        guard allowed, let attribute = AccessibilitySwitch.attribute(for: bundleID) else { return false }
+        let key = "\(pid)@\(launched?.timeIntervalSinceReferenceDate ?? 0)"
+        lock.lock()
+        defer { lock.unlock() }
+        guard !done.contains(key) else { return false }
+        done.insert(key)
+        if read(attribute) == true { return false }
+        return write(attribute)
+    }
+}
+
+// MARK: - Live reader
+
+/// Text markers of the web area under a point (WebKit and Chromium both answer these).
+final class WebAreaTextSource: RegionTextSource {
+    let area: AXUIElement
+    let budget: ReadBudget
+
+    private init(area: AXUIElement, budget: ReadBudget) {
+        self.area = area
+        self.budget = budget
+    }
+
+    /// The web area holding the element under `point` in app `pid`, or nil (not web content, a
+    /// password field, no answer in time).
+    static func locate(at point: CGPoint, pid: pid_t, budget: ReadBudget) -> WebAreaTextSource? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, budget.callTimeout)
+        var hit: AXUIElement?
+        guard !budget.expired, AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+              var current = hit else { return nil }
+        for _ in 0..<40 {
+            guard !budget.expired else { return nil }
+            AXUIElementSetMessagingTimeout(current, budget.callTimeout)
+            var role: CFTypeRef?, subrole: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &role) == .success,
+                  let name = role as? String else { return nil }
+            AXUIElementCopyAttributeValue(current, kAXSubroleAttribute as CFString, &subrole)
+            if name == "AXSecureTextField" || (subrole as? String) == "AXSecureTextField" { return nil }
+            if name == "AXWebArea" { return WebAreaTextSource(area: current, budget: budget) }
+            if name == kAXWindowRole as String || name == kAXApplicationRole as String { return nil }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent) == .success,
+                  let parent, CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            current = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    private func parameter(_ name: String, _ input: CFTypeRef) -> CFTypeRef? {
+        guard !budget.expired else { return nil }
+        AXUIElementSetMessagingTimeout(area, budget.callTimeout)
+        var result: CFTypeRef?
+        return AXUIElementCopyParameterizedAttributeValue(area, name as CFString, input, &result) == .success ? result : nil
+    }
+
+    private func marker(_ value: CFTypeRef?) -> AXTextMarker? {
+        guard let value, CFGetTypeID(value) == AXTextMarkerGetTypeID() else { return nil }
+        return (value as! AXTextMarker)
+    }
+
+    private func range(_ value: CFTypeRef?) -> AXTextMarkerRange? {
+        guard let value, CFGetTypeID(value) == AXTextMarkerRangeGetTypeID() else { return nil }
+        return (value as! AXTextMarkerRange)
+    }
+
+    private func string(_ range: AXTextMarkerRange) -> String? {
+        parameter(kAXStringForTextMarkerRangeParameterizedAttribute as String, range) as? String
+    }
+
+    private func bounds(_ range: AXTextMarkerRange) -> CGRect? {
+        guard let value = parameter(kAXBoundsForTextMarkerRangeParameterizedAttribute as String, range),
+              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        guard AXValueGetValue(value as! AXValue, .cgRect, &rect), !rect.isNull, !rect.isInfinite else { return nil }
+        return rect
+    }
+
+    private func step(_ marker: AXTextMarker, _ attribute: String, times: Int) -> AXTextMarker? {
+        var current = marker
+        for _ in 0..<times {
+            guard let next = self.marker(parameter(attribute, current)) else { return nil }
+            current = next
+        }
+        return current
+    }
+
+    func line(at point: CGPoint) -> SourceLine? {
+        var position = point
+        guard let pointValue = AXValueCreate(.cgPoint, &position),
+              let hit = marker(parameter(kAXTextMarkerForPositionParameterizedAttribute as String, pointValue)),
+              let line = range(parameter(kAXLineTextMarkerRangeForTextMarkerParameterizedAttribute as String, hit)),
+              let raw = string(line) else { return nil }
+        let start = AXTextMarkerRangeCopyStartMarker(line), end = AXTextMarkerRangeCopyEndMarker(line)
+        let leading = String(raw.prefix(while: \.isWhitespace))
+        let rest = raw.dropFirst(leading.count)
+        let trailing = String(rest.reversed().prefix(while: \.isWhitespace).reversed())
+        let text = String(rest.dropLast(trailing.count))
+        guard !text.isEmpty, leading.count <= 8, trailing.count <= 8 else { return nil }
+        var box: CGRect?
+        if leading.isEmpty && trailing.isEmpty {
+            box = bounds(line)
+        } else {
+            // Bounds of the characters alone: trailing spaces would reach past a tight selection.
+            guard let first = step(start, kAXNextTextMarkerForTextMarkerParameterizedAttribute as String, times: leading.count),
+                  let last = step(end, kAXPreviousTextMarkerForTextMarkerParameterizedAttribute as String, times: trailing.count),
+                  let trimmed = range(parameter(kAXTextMarkerRangeForUnorderedTextMarkersParameterizedAttribute as String,
+                                                [first, last] as CFArray)),
+                  string(trimmed) == text else { return nil }
+            box = bounds(trimmed)
+        }
+        guard let box else { return nil }
+        return SourceLine(text: text, leading: leading, trailing: trailing, bounds: box, start: start, end: end)
+    }
+
+    func gap(from first: SourceLine, to second: SourceLine) -> String? {
+        guard let end = first.end, let start = second.start,
+              CFGetTypeID(end) == AXTextMarkerGetTypeID(), CFGetTypeID(start) == AXTextMarkerGetTypeID() else { return nil }
+        let between = AXTextMarkerRangeCreate(nil, end as! AXTextMarker, start as! AXTextMarker)
+        return string(between)
+    }
+}
+
+/// The live read for one capture: finds the web area under the first row in app `pid` (turning
+/// on an Electron app's switch once, when allowed) and reads the rows within `seconds`.
+func webTextCapture(selection: CGRect, rows: [(box: CGRect, text: String)], pid: pid_t, bundleID: String?,
+                    launched: Date?, allowSwitch: Bool, memory: AccessibilitySwitchMemory, seconds: TimeInterval) -> RegionRead {
+    guard AXIsProcessTrusted(), let first = rows.first else { return RegionRead(verdict: .unsupported) }
+    let budget = ReadBudget(seconds: seconds)
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, budget.callTimeout)
+    memory.prepare(pid: pid, launched: launched, bundleID: bundleID, allowed: allowSwitch, read: { name in
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, name as CFString, &value) == .success else { return nil }
+        return (value as? Bool) ?? (value as? NSNumber)?.boolValue
+    }, write: { name in
+        AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success
+    })
+    guard let source = WebAreaTextSource.locate(at: CGPoint(x: first.box.midX, y: first.box.midY), pid: pid, budget: budget) else {
+        return RegionRead(verdict: budget.expired ? .slow : .unsupported)
+    }
+    return readRegionText(from: source, selection: selection, rows: rows, budget: budget)
+}
