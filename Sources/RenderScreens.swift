@@ -11,10 +11,17 @@ enum ScreenRenderer {
         let dir = URL(fileURLWithPath: arguments[flag + 1], isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let schemes: [ColorScheme] = arguments.contains("--dark") ? [.dark] : arguments.contains("--light") ? [.light] : [.light, .dark]
+        // `--only history` draws just the files whose names start with "history".
+        if let index = arguments.firstIndex(of: "--only"), index + 1 < arguments.count { only = arguments[index + 1] }
         MainActor.assumeIsolated {
-            for scheme in schemes { renderScreens(scheme, to: dir) }
-            renderGlyphs(to: dir)
-            renderIcon(to: dir)
+            for scheme in schemes {
+                renderScreens(scheme, to: dir)
+                renderHistory(scheme, to: dir)
+                renderSettings(scheme, to: dir)
+                renderOnboarding(scheme, to: dir)
+            }
+            if only == nil || only == "glyph" { renderGlyphs(to: dir) }
+            if only == nil || only == "icon" { renderIcon(to: dir) }
         }
         return true
     }
@@ -93,13 +100,214 @@ enum ScreenRenderer {
         write(sheet, scheme: scheme, to: dir.appendingPathComponent("huds-\(suffix).png"))
     }
 
+    // MARK: History
+
+    static func sampleHistory(now: Date = Date()) -> [ClipEntry] {
+        func entry(_ preview: String, ago: TimeInterval, kind: ClipKind = .text, types: [String] = ["public.utf8-plain-text"],
+                   app: (String, String)?, capture: CaptureInfo? = nil, bytes: Int = 120) -> ClipEntry {
+            ClipEntry(date: now.addingTimeInterval(-ago), kind: kind, preview: preview, key: UUID().uuidString, byteCount: bytes,
+                      types: [types], inlineItems: nil, source: app.map { ClipSource(bundleID: $0.0, name: $0.1) }, capture: capture)
+        }
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
+        let yesterdayEvening = Calendar.current.date(bySettingHour: 18, minute: 40, second: 0, of: yesterday)!
+        return [
+            entry("npm install @pluck/cli --save-dev && npm run build", ago: 120, app: ("com.apple.Terminal", "Terminal"),
+                  capture: CaptureInfo(mode: .terminal, exact: true, monospaced: true, lines: 1)),
+            entry("Region\tQ3 revenue\tGrowth\nNorth\t4.2M\t21%\nSouth\t3.1M\t16%\nWest\t2.7M\t17%\nEast\t1.9M\t12%", ago: 14 * 60,
+                  types: ["public.utf8-plain-text", tabularType.rawValue], app: ("com.apple.iWork.Numbers", "Numbers"),
+                  capture: CaptureInfo(mode: .table, exact: false, rows: 5, columns: 3)),
+            entry("Image", ago: 3600, kind: .image, types: ["public.png"], app: ("com.apple.Safari", "Safari"),
+                  capture: CaptureInfo(mode: .image, exact: nil, width: 1280, height: 720), bytes: 420_000),
+            entry("The quarterly report shows revenue grew 18% while costs stayed flat across all three regions.\nNorth: 21%\nSouth: 16%\nWest: 17%",
+                  ago: 2 * 3600, app: ("com.apple.Safari", "Safari"), capture: CaptureInfo(mode: .text, exact: false, lines: 4)),
+            entry("Q4-plan.pdf", ago: now.timeIntervalSince(yesterdayEvening), kind: .files,
+                  types: ["public.file-url", "public.utf8-plain-text"], app: ("com.apple.finder", "Finder")),
+            entry("https://pluck.app/help/shortcuts", ago: now.timeIntervalSince(yesterdayEvening) + 600, app: ("com.apple.Safari", "Safari")),
+            entry("Meeting moved to Thursday 3pm, same room.", ago: 4 * 86_400, app: ("com.apple.MobileSMS", "Messages"))
+        ]
+    }
+
+    /// A stand-in screenshot for the image row's thumbnail (the design's peach-to-blue card).
+    static func sampleThumbnail() -> NSImage {
+        NSImage(size: NSSize(width: 208, height: 128), flipped: false) { rect in
+            let gradient = NSGradient(colors: [NSColor(red: 1, green: 0.81, blue: 0.71, alpha: 1), NSColor(red: 0.98, green: 0.64, blue: 0.42, alpha: 1),
+                                               NSColor(red: 0.48, green: 0.65, blue: 0.88, alpha: 1)])
+            gradient?.draw(in: rect, angle: -35)
+            NSColor.white.withAlphaComponent(0.75).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 28, y: 44, width: 152, height: 60), xRadius: 12, yRadius: 12).fill()
+            return true
+        }
+    }
+
+    @MainActor static func historyModel(empty: Bool = false, paused: Bool = false, confirm: Bool = false) -> HistoryViewModel {
+        let model = HistoryViewModel()
+        let now = Date()
+        let entries = empty ? [] : sampleHistory(now: now)
+        let missing = Set(entries.filter { $0.kind == .files }.map(\.id))
+        model.listing = HistoryListing.make(entries, filter: .all, now: now) { HistoryRow.make($0, now: now, missingFiles: missing.contains($0.id)) }
+        model.totalCount = empty ? 0 : 214
+        model.selectedID = entries.first?.id
+        model.paused = paused
+        model.pasteTarget = "Notes"
+        model.confirmingClear = confirm
+        model.copyKey = ShortcutAction.copyText.defaultCombo?.display
+        if let image = entries.first(where: { $0.kind == .image }) { model.thumbnails[image.id] = sampleThumbnail() }
+        return model
+    }
+
+    @MainActor private static func renderHistory(_ scheme: ColorScheme, to dir: URL) {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let shots: [(String, HistoryViewModel, CGSize)] = [
+            ("normal", historyModel(), CGSize(width: 720, height: 760)),
+            ("paused", historyModel(paused: true), CGSize(width: 720, height: 760)),
+            ("empty", historyModel(empty: true), CGSize(width: 720, height: 520)),
+            ("clear-confirm", historyModel(confirm: true), CGSize(width: 720, height: 760))
+        ]
+        for (name, model, size) in shots {
+            let view = window(HistoryView(model: model), size: size, scheme: scheme)
+            write(view, scheme: scheme, to: dir.appendingPathComponent("history-\(name)-\(suffix).png"))
+        }
+    }
+
+    // MARK: Settings
+
+    @MainActor static func settingsModel(_ tab: SettingsTab) -> SettingsViewModel {
+        let model = SettingsViewModel()
+        model.tab = tab
+        model.openAtLogin = true
+        model.showPopup = true
+        model.playSound = false
+        model.keys = sampleKeys().compactMapValues { $0 }
+        model.saving = true
+        model.keepDays = 0
+        model.imageBudgetMB = 200
+        model.ignoredApps = HistorySettings.defaultIgnoredBundleIDs.filter { $0 != "com.agilebits.onepassword7" }
+            .map { IgnoredApp(bundleID: $0, name: ignoredAppName($0, installed: { _ in nil })) }
+        model.historyCount = 214
+        model.status = [.screenRecording: .allowed, .accessibility: .allowed]
+        model.version = pluckVersion()
+        model.copyright = "© 2026 hwangt17"
+        return model
+    }
+
+    @MainActor private static func renderSettings(_ scheme: ColorScheme, to dir: URL) {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let checker = ShortcutClashChecker(systemShortcuts: { [] })
+        var shots: [(String, SettingsViewModel)] = []
+        for tab in SettingsTab.allCases { shots.append((tab.rawValue, settingsModel(tab))) }
+        let recording = settingsModel(.shortcuts)
+        recording.recording = .copyTerminal
+        shots.append(("shortcuts-recording", recording))
+        // The design's case: ⇧⌘V for history warns about Paste and Match Style.
+        let warning = settingsModel(.shortcuts)
+        let shiftV = KeyCombo(keyCode: 9, modifiers: 0x100 | 0x200) // ⇧⌘V (kVK_ANSI_V, cmdKey | shiftKey)
+        if case let .confirm(combo, message) = RecorderOutcome.decide(keyCode: Int(shiftV.keyCode), modifiers: Int(shiftV.modifiers), for: .openHistory,
+                                                                      current: ShortcutSettings.defaultCombos, checker: checker) {
+            warning.pending = (.openHistory, combo, message)
+        }
+        shots.append(("shortcuts-warning", warning))
+        let refused = settingsModel(.shortcuts)
+        if case let .refuse(message) = RecorderOutcome.decide(keyCode: 21, modifiers: 0x100 | 0x200, for: .captureImageArea,
+                                                              current: ShortcutSettings.defaultCombos, checker: checker) {
+            refused.refusal = (.captureImageArea, message) // ⇧⌘4
+        }
+        shots.append(("shortcuts-refused", refused))
+        let reset = settingsModel(.permissions)
+        reset.status = [.screenRecording: .allowed, .accessibility: .needsReset]
+        shots.append(("permissions-needs-reset", reset))
+        let off = settingsModel(.permissions)
+        off.status = [.screenRecording: .needsReset, .accessibility: .notAllowed]
+        shots.append(("permissions-screen-off", off))
+        let steps = settingsModel(.permissions)
+        steps.status = [.screenRecording: .allowed, .accessibility: .needsReset]
+        steps.showingSteps = .accessibility
+        shots.append(("permissions-show-me", steps))
+        let clear = settingsModel(.history)
+        clear.confirmingClear = true
+        shots.append(("history-clear-confirm", clear))
+        for (name, model) in shots {
+            let view = window(SettingsView(model: model), size: nil, scheme: scheme)
+            write(view, scheme: scheme, to: dir.appendingPathComponent("settings-\(name)-\(suffix).png"))
+        }
+    }
+
+    // MARK: Onboarding
+
+    @MainActor static func onboardingModel(_ step: OnboardingStep) -> OnboardingViewModel {
+        let model = OnboardingViewModel()
+        model.flow.step = step
+        model.copyKey = ShortcutAction.copyText.defaultCombo?.display
+        model.historyKey = ShortcutAction.openHistory.defaultCombo?.display
+        return model
+    }
+
+    @MainActor private static func renderOnboarding(_ scheme: ColorScheme, to dir: URL) {
+        let suffix = scheme == .dark ? "dark" : "light"
+        var shots: [(String, OnboardingViewModel)] = OnboardingStep.allCases.map { ("\($0.rawValue)-\($0)", onboardingModel($0)) }
+        let relaunch = onboardingModel(.screen)
+        relaunch.openedScreenSettings = true
+        shots.append(("3-screen-relaunch", relaunch))
+        let allowed = onboardingModel(.screen)
+        allowed.screenAccess = true
+        shots.append(("3-screen-allowed", allowed))
+        let plucked = onboardingModel(.practice)
+        plucked.flow.practiceLines = 2
+        shots.append(("5-practice-plucked", plucked))
+        let noKey = onboardingModel(.practice)
+        noKey.copyKey = nil
+        shots.append(("5-practice-no-key", noKey))
+        for (name, model) in shots {
+            let view = window(OnboardingView(model: model), size: OnboardingView.size, scheme: scheme)
+            write(view, scheme: scheme, to: dir.appendingPathComponent("onboarding-\(name)-\(suffix).png"))
+        }
+        // All six steps in a row, like the design's #onboarding.
+        let steps: [OnboardingViewModel] = [onboardingModel(.asleep), onboardingModel(.hello), onboardingModel(.screen),
+                                            onboardingModel(.accessibility), plucked, onboardingModel(.done)]
+        let sheet = HStack(spacing: 0) {
+            ForEach(0..<steps.count, id: \.self) { i in
+                window(OnboardingView(model: steps[i]), size: OnboardingView.size, scheme: scheme, desk: false)
+            }
+        }
+        .background(desk(scheme))
+        write(sheet, scheme: scheme, to: dir.appendingPathComponent("onboarding-all-\(suffix).png"))
+    }
+
+    /// A window as the design draws it (.win): rounded canvas, traffic lights, shadow, on the desk.
+    /// `size` nil: as tall as the content.
+    @ViewBuilder static func window<V: View>(_ content: V, size: CGSize?, scheme: ColorScheme, desk showDesk: Bool = true) -> some View {
+        let framed = windowFrame(content, size: size, scheme: scheme)
+        if showDesk { framed.background(desk(scheme)) } else { framed }
+    }
+
+    private static func windowFrame<V: View>(_ content: V, size: CGSize?, scheme: ColorScheme) -> some View {
+        content
+            .environment(\.pluckStill, true)
+            .frame(width: size?.width, height: size?.height)
+            .fixedSize(horizontal: false, vertical: size == nil)
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 8) {
+                    ForEach([0xFF5F57, 0xFEBC2E, 0x28C840] as [UInt32], id: \.self) { Circle().fill(Color(hex: $0)).frame(width: 12, height: 12) }
+                }
+                .padding(16)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.22), lineWidth: 0.5))
+            .compositingGroup()
+            .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.28), radius: 30, y: 18)
+            .padding(40)
+    }
+
     private static func desk(_ scheme: ColorScheme) -> LinearGradient {
         scheme == .dark
             ? LinearGradient(colors: [Color(hex: 0x1B2340), Color(hex: 0x33294A), Color(hex: 0x4A3326)], startPoint: .topLeading, endPoint: .bottomTrailing)
             : LinearGradient(colors: [Color(hex: 0x9DB4DC), Color(hex: 0xCDB7DC), Color(hex: 0xF1CFB2)], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
+    private static var only: String?
+
     @MainActor private static func write<V: View>(_ view: V, scheme: ColorScheme, to url: URL) {
+        if let only, !url.lastPathComponent.hasPrefix(only) { return }
         let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
         renderer.scale = 2
         guard let image = renderer.cgImage else {

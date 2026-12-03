@@ -3,43 +3,8 @@ import Carbon
 import ApplicationServices
 import ImageIO
 
-private final class HistoryPanel: NSPanel {
-    var navigate: ((Int) -> Void)?
-    var choose: ((_ paste: Bool) -> Void)?
-    var dismissPicker: (() -> Void)?
-    var deleteSelection: (() -> Void)?
-    /// The search text, so Esc and ⌘⌫ act on it before acting on the window or list.
-    var searchText: (() -> String)?
-    var clearSearch: (() -> Void)?
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, isKeyWindow,
-           (firstResponder as? NSTextView)?.hasMarkedText() != true {
-            let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
-            switch (Int(event.keyCode), modifiers) {
-            case (kVK_UpArrow, []): navigate?(-1); return
-            case (kVK_DownArrow, []): navigate?(1); return
-            case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): choose?(true); return
-            case (kVK_Return, .command), (kVK_ANSI_KeypadEnter, .command): choose?(false); return
-            case (kVK_Escape, []):
-                // Esc first clears a search, then closes.
-                if searchText?().isEmpty == false { clearSearch?() } else { dismissPicker?() }
-                return
-            case (kVK_Delete, .command), (kVK_ForwardDelete, .command):
-                // While typing a search, ⌘⌫ edits the text; it deletes the row only from the list
-                // or from an empty search field.
-                if firstResponder is NSTableView || searchText?().isEmpty != false { deleteSelection?(); return }
-            case (kVK_Delete, []) where firstResponder is NSTableView: deleteSelection?(); return
-            case (kVK_ForwardDelete, []) where firstResponder is NSTableView: deleteSelection?(); return
-            default: break
-            }
-        }
-        super.sendEvent(event)
-    }
-}
-
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static func main() {
         // Developer mode (PNG renders with sample data). Before anything touches history, settings,
         // hot keys or a running Pluck.
@@ -106,13 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     private lazy var hotKeyCenter = HotKeyCenter(registrar: CarbonHotKeyRegistrar { [weak self] action in self?.perform(action) })
     private var actionItems: [ShortcutAction: NSMenuItem] = [:]
     private var busy = false
-    private var previousApp: NSRunningApplication?
-    private var historyWindow: NSPanel?
-    private var searchField: NSSearchField?
-    private var markdownButton: NSButton?
-    private var historyTable: NSTableView?
-    private var shownEntries: [ClipEntry] = []
+    private lazy var history = makeHistoryWindow()
     private let general = GeneralSettings.standard
+    private let permissions = PermissionCenter.standard
+    private lazy var settingsWindow = makeSettingsWindow()
+    private lazy var onboarding = makeOnboarding()
+    /// True while the Settings recorder listens for a new shortcut.
+    private var hotKeysSuspended = false
     private var glyph: GlyphAnimator!
     private let hud = PluckHUD()
     private let menuPanel = MenuPanelController()
@@ -144,6 +109,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             self?.refreshScreenAccess()
         }
         refreshScreenAccess()
+        let welcome = OnboardingState.standard
+        // Someone who used Pluck before the welcome window existed was already asked for Screen
+        // Recording: don't greet them as new. "Show Welcome…" in the menu still opens it.
+        if !welcome.done, UserDefaults.standard.bool(forKey: Permission.screenRecording.askedKey) { welcome.done = true }
+        if welcome.showAtLaunch { onboarding.show() }
+    }
+
+    private func makeOnboarding() -> OnboardingController {
+        let welcome = OnboardingController(permissions: permissions, state: .standard)
+        welcome.copyKey = { [weak self] in self?.shortcuts.combo(for: .copyText)?.display }
+        welcome.historyKey = { [weak self] in self?.shortcuts.combo(for: .openHistory)?.display }
+        welcome.captureText = { [weak self] in self?.capture(as: .text) }
+        welcome.accessChanged = { [weak self] in self?.refreshScreenAccess() }
+        return welcome
+    }
+
+    @objc private func showWelcome() {
+        menuPanel.close()
+        onboarding.show(at: .asleep)
     }
 
     private func setupFeedback() {
@@ -184,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             holder.submenu = menu
             main.addItem(holder)
         }
-        submenu("Pluck", [])
+        submenu("Pluck", [("Settings…", #selector(AppDelegate.openSettings), ",", .command)])
         submenu("Edit", [("Undo", Selector(("undo:")), "z", .command), ("Redo", Selector(("redo:")), "z", [.command, .shift]),
                          ("Cut", #selector(NSText.cut(_:)), "x", .command), ("Copy", #selector(NSText.copy(_:)), "c", .command),
                          ("Paste", #selector(NSText.paste(_:)), "v", .command),
@@ -224,6 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         addItem("Clear History", action: #selector(clearHistory), key: "", to: menu)
         addItem("Open at Login", action: #selector(toggleOpenAtLogin), key: "", to: menu)
         loginItem = menu.items.last
+        addItem("Settings…", action: #selector(openSettings), key: ",", to: menu)
+        addItem("Show Welcome…", action: #selector(showWelcome), key: "", to: menu)
         addItem("About Pluck", action: #selector(aboutPluck), key: "", to: menu)
         addItem("Quit Pluck", action: #selector(quit), key: "q", to: menu)
         menu.delegate = self
@@ -298,8 +284,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                 self.menuPanel.update(model: self.panelModel(), actions: self.panelActions())
             },
             fixAccess: { [weak self] in
+                // The welcome window's Screen Recording step, on its own.
                 self?.menuPanel.close()
-                self?.fixPermission(.screenRecording)
+                self?.onboarding.show(repair: true)
             })
     }
 
@@ -311,10 +298,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         paste(into: panelTarget)
     }
 
-    /// TODO(part B): open the Settings window. Until it exists, ⌘, and the panel's Settings show the
-    /// plain menu, which has Open at Login, Pause and Clear History.
-    private func openSettings() {
-        showStatusMenu()
+    @objc private func openSettings() {
+        menuPanel.close()
+        settingsWindow.show()
+    }
+
+    private func makeSettingsWindow() -> SettingsWindowController {
+        let window = SettingsWindowController(store: store, history: settings, general: general, shortcuts: shortcuts,
+                                              launchAtLogin: launchAtLogin, permissions: permissions)
+        window.suspendHotKeys = { [weak self] suspended in
+            guard let self else { return }
+            self.hotKeysSuspended = suspended
+            self.registerHotKeys()
+        }
+        window.togglePause = { [weak self] in self?.toggleHistory() }
+        window.historyChanged = { [weak self] in self?.history.refresh() }
+        window.showError = { [weak self] message in self?.showError(message) }
+        return window
     }
 
     /// The login item can also change in System Settings, so read it each time the menu opens.
@@ -335,8 +335,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     @objc private func aboutPluck() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.orderFrontStandardAboutPanel(nil)
+        settingsWindow.show(tab: .about)
     }
 
     private func addItem(_ title: String, action: Selector, key: String, modifiers: NSEvent.ModifierFlags = .command, to menu: NSMenu) {
@@ -353,9 +352,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     /// Registers the chosen shortcuts (re-registering only changed ones) and updates the menu.
+    /// While the shortcut recorder listens, none are registered.
     private func registerHotKeys() {
         let wanted = shortcuts.all
-        let failed = hotKeyCenter.apply(wanted)
+        let failed = hotKeyCenter.apply(hotKeysSuspended ? [:] : wanted)
         for (action, item) in actionItems {
             let combo = failed.contains(action) ? nil : wanted[action]
             item.keyEquivalent = combo?.menuKeyEquivalent ?? ""
@@ -398,15 +398,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         }
     }
 
-    private enum Permission {
-        case screenRecording, accessibility
-
-        var askedKey: String { self == .screenRecording ? "askedScreenRecording" : "askedAccessibility" }
-        var settingsURL: URL? {
-            URL(string: "x-apple.systempreferences:com.apple.preference.security?" + (self == .screenRecording ? "Privacy_ScreenCapture" : "Privacy_Accessibility"))
-        }
-    }
-
     /// The first time, only macOS asks (its own prompt; Pluck shows nothing on top of it). After
     /// that macOS stays silent, so Pluck shows a pop-up by the pointer whose button opens the right
     /// Privacy pane.
@@ -416,24 +407,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
     }
 
     /// Shows macOS's own prompt if Pluck never asked; returns false when it already did.
-    private func askSystem(_ permission: Permission) -> Bool {
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: permission.askedKey) else { return false }
-        defaults.set(true, forKey: permission.askedKey)
-        switch permission {
-        case .screenRecording: _ = CGRequestScreenCaptureAccess()
-        case .accessibility:
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-        }
-        return true
-    }
+    private func askSystem(_ permission: Permission) -> Bool { permissions.askSystem(permission) }
 
     /// A Fix it / Turn on button: macOS's prompt the first time, the Privacy pane after that.
-    private func fixPermission(_ permission: Permission) {
-        if askSystem(permission) { return }
-        if let url = permission.settingsURL { NSWorkspace.shared.open(url) }
-    }
+    private func fixPermission(_ permission: Permission) { permissions.fix(permission) }
 
     private func hudButtonPressed(_ button: HUDButton) {
         switch button {
@@ -609,6 +586,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             guard copyToClipboard(item, capture: info) else { break }
             success = true
             hudText = text
+            switch report {
+            case .text(let lines, _, _, _): onboarding.practiceSucceeded(lines: lines)
+            case .table(let rows, _, _): onboarding.practiceSucceeded(lines: rows)
+            default: break
+            }
             if general.playSound { NSSound(named: "Pop")?.play() }
             showCard(.card(for: report))
         case .cancelled:
@@ -749,151 +731,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         }
     }
 
-    @objc private func showHistory() {
-        if historyWindow?.isKeyWindow == true { dismissHistory(); return }
-        let front = NSWorkspace.shared.frontmostApplication
-        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
-        if historyWindow == nil { createHistoryWindow() }
-        searchField?.stringValue = ""
-        if !historyPaused { store.captureNow() }
-        store.applyLimits()
-        reloadHistory()
-        NSApp.activate(ignoringOtherApps: true)
-        historyWindow?.title = previousApp?.localizedName.map { "Paste into " + $0 } ?? "Clipboard History"
-        historyWindow?.makeKeyAndOrderFront(nil)
-        if let searchField { historyWindow?.makeFirstResponder(searchField) }
-    }
+    @objc private func showHistory() { history.toggle() }
 
-    private func createHistoryWindow() {
-        let panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        panel.navigate = { [weak self] offset in
-            guard let self, let table = self.historyTable, !self.shownEntries.isEmpty else { return }
-            let row = min(self.shownEntries.count - 1, max(0, table.selectedRow + offset))
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            table.scrollRowToVisible(row)
+    private func makeHistoryWindow() -> HistoryWindowController {
+        let window = HistoryWindowController(store: store, settings: settings)
+        window.restore = { [weak self] entry in self?.restore(entry) ?? false }
+        window.paste = { [weak self] app in self?.paste(into: app) }
+        window.copyString = { [weak self] text in
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            return self?.copyToClipboard(item) ?? false
         }
-        panel.choose = { [weak self] paste in
-            if paste { self?.restoreSelectedEntry() } else { self?.copySelectedEntry() }
+        window.showError = { [weak self] message in self?.showError(message) }
+        window.resume = { [weak self] in
+            guard let self, self.historyPaused else { return }
+            self.toggleHistory()
         }
-        panel.dismissPicker = { [weak self] in self?.dismissHistory() }
-        panel.deleteSelection = { [weak self] in self?.deleteSelectedEntry() }
-        panel.searchText = { [weak self] in self?.searchField?.stringValue ?? "" }
-        panel.clearSearch = { [weak self] in
-            self?.searchField?.stringValue = ""
-            self?.reloadHistory()
-        }
-        panel.title = "Clipboard History"
-        panel.center()
-        panel.isReleasedWhenClosed = false
-        panel.delegate = self
-        let search = NSSearchField(frame: .zero)
-        search.placeholderString = "Search clipboard history"
-        search.delegate = self
-        search.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = NSScrollView(frame: .zero)
-        scroll.hasVerticalScroller = true
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        let table = NSTableView(frame: .zero)
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("entry"))
-        column.title = "Clipboard entries"
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.rowHeight = 42
-        table.delegate = self
-        table.dataSource = self
-        table.target = self
-        table.doubleAction = #selector(restoreSelectedEntry)
-        scroll.documentView = table
-        let restore = NSButton(title: "Paste", target: self, action: #selector(restoreSelectedEntry))
-        let copy = NSButton(title: "Copy", target: self, action: #selector(copySelectedEntry))
-        restore.keyEquivalent = "\r"
-        copy.keyEquivalent = "\r"
-        copy.keyEquivalentModifierMask = .command
-        copy.toolTip = "Copy without pasting (⌘Return)"
-        copy.translatesAutoresizingMaskIntoConstraints = false
-        restore.translatesAutoresizingMaskIntoConstraints = false
-        let markdown = NSButton(title: "Copy as Markdown", target: self, action: #selector(copySelectedMarkdown))
-        markdown.translatesAutoresizingMaskIntoConstraints = false
-        markdown.isEnabled = false
-        markdownButton = markdown
-        let content = panel.contentView!
-        [search, scroll, restore, copy, markdown].forEach { content.addSubview($0) }
-        NSLayoutConstraint.activate([
-            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 14), search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14), search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
-            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10), scroll.leadingAnchor.constraint(equalTo: search.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: search.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: restore.topAnchor, constant: -10),
-            restore.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14), restore.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
-            markdown.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14), markdown.centerYAnchor.constraint(equalTo: restore.centerYAnchor), copy.trailingAnchor.constraint(equalTo: restore.leadingAnchor, constant: -8), copy.centerYAnchor.constraint(equalTo: restore.centerYAnchor), markdown.trailingAnchor.constraint(lessThanOrEqualTo: copy.leadingAnchor, constant: -8)
-        ])
-        historyWindow = panel
-        searchField = search
-        historyTable = table
-    }
-
-    private func reloadHistory(selecting row: Int = 0) {
-        let query = searchField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        shownEntries = store.search(query)
-        historyTable?.reloadData()
-        if !shownEntries.isEmpty {
-            let selected = min(max(0, row), shownEntries.count - 1)
-            historyTable?.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
-            historyTable?.scrollRowToVisible(selected)
-        }
-        updateMarkdownButton()
-    }
-    func tableViewSelectionDidChange(_ notification: Notification) { updateMarkdownButton() }
-    private func updateMarkdownButton() {
-        let row = historyTable?.selectedRow ?? -1
-        markdownButton?.isEnabled = shownEntries.indices.contains(row) && shownEntries[row].isTable
-    }
-
-    @objc private func copySelectedMarkdown() {
-        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row),
-              let bytes = store.items(for: shownEntries[row])?.first?[tabularType.rawValue],
-              let tsv = String(data: bytes, encoding: .utf8), let output = markdownTable(from: tsv) else {
-            showError("This entry could not be converted to a Markdown table.")
-            return
-        }
-        let board = NSPasteboard.general
-        board.clearContents()
-        guard board.setString(output, forType: .string) else { showError("Could not copy the Markdown table."); return }
-        if !historyPaused { store.captureNow() }
-        historyWindow?.orderOut(nil)
-        previousApp?.activate(options: [])
-    }
-    func controlTextDidChange(_ obj: Notification) { reloadHistory() }
-    func numberOfRows(in tableView: NSTableView) -> Int { shownEntries.count }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard shownEntries.indices.contains(row) else { return nil }
-        let label = NSTextField(wrappingLabelWithString: shownEntries[row].title)
-        label.lineBreakMode = .byTruncatingTail
-        label.maximumNumberOfLines = 2
-        label.font = .systemFont(ofSize: 13)
-        return label
-    }
-
-    /// ⌘W or the close button: hand focus back like Esc does.
-    func windowWillClose(_ notification: Notification) {
-        guard (notification.object as? NSWindow) === historyWindow else { return }
-        previousApp?.activate(options: [])
-    }
-
-    private func dismissHistory() {
-        historyWindow?.orderOut(nil)
-        previousApp?.activate(options: [])
-    }
-
-    @objc private func copySelectedEntry() {
-        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
-        guard restore(shownEntries[row]) else { return }
-        historyWindow?.orderOut(nil)
-        previousApp?.activate(options: [])
-    }
-
-    @objc private func restoreSelectedEntry() {
-        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
-        guard restore(shownEntries[row]) else { return }
-        historyWindow?.orderOut(nil)
-        paste(into: previousApp)
+        window.copyKey = { [weak self] in self?.hotKeyCenter.registeredCombos[.copyText]?.display }
+        return window
     }
 
     /// Brings `app` to the front and presses ⌘V in it once it's there. Without Accessibility, or
@@ -940,6 +795,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         if historyPaused { store.stop() } else { store.start() }
         pauseItem?.title = historyPaused ? "Resume History" : "Pause History"
         glyph.update { $0.historyPaused = historyPaused }
+        history.refresh()
     }
     private func restore(_ entry: ClipEntry) -> Bool {
         if entry.kind == .tooBig {
@@ -949,16 +805,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         guard store.restore(entry) else { showError("Could not restore this entry to the clipboard."); return false }
         return true
     }
-    private func deleteSelectedEntry() {
-        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
-        store.delete(shownEntries[row].id)
-        reloadHistory(selecting: row)
-    }
+    /// Clear History from the menu: History opens with "Clear all N copies?" up.
     @objc private func clearHistory() {
-        guard showAlert("Clear clipboard history?", "This removes every saved copy, including images. It can't be undone.",
-                        buttons: ["Clear History", "Cancel"]) == 0 else { return }
-        store.clear()
-        reloadHistory()
+        history.toggle(confirmClear: true)
     }
     @objc private func quit() { NSApp.terminate(nil) }
     private func showError(_ message: String) {
