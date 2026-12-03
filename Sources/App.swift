@@ -45,6 +45,14 @@ private final class HistoryPanel: NSPanel {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
     static func main() {
         let application = NSApplication.shared
+        // One Pluck at a time (LSMultipleInstancesProhibited covers launches through Launch Services;
+        // this covers running the executable directly). Hand over to the running copy and quit.
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? AppFolders.bundleID)
+            .first(where: { $0.processIdentifier != me && !$0.isTerminated }) {
+            running.activate(options: [])
+            exit(0)
+        }
         prepareDataFromOldName()
         // Constructed only after the move above: its ClipStore creates the Pluck folder.
         let delegate = AppDelegate()
