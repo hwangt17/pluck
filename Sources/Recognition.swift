@@ -227,8 +227,8 @@ private func reading(_ observation: VNRecognizedTextObservation) throws -> Readi
 
 extension GrayRaster {
     /// A test for ink inside rectangles of one row: anything that differs from the band's
-    /// background (its most common shade) by more than a third of the band's contrast.
-    func inkTest(in band: CGRect) -> ((CGRect) -> Bool)? {
+    /// background (its most common shade) by more than `1/divisor` of the band's contrast.
+    func inkTest(in band: CGRect, divisor: Int = 3) -> ((CGRect) -> Bool)? {
         let x0 = max(0, Int(band.minX.rounded(.down))), x1 = min(width - 1, Int(band.maxX.rounded(.up)))
         let y0 = max(0, Int(band.minY.rounded(.down))), y1 = min(height - 1, Int(band.maxY.rounded(.up)))
         guard x1 > x0, y1 > y0 else { return nil }
@@ -237,7 +237,7 @@ extension GrayRaster {
         let background = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 255
         let contrast = histogram.indices.filter { histogram[$0] > 0 }.map { abs($0 - background) }.max() ?? 0
         guard contrast >= 60 else { return nil }
-        let threshold = contrast / 3
+        let threshold = contrast / divisor
         return { rect in
             let ax = max(x0, Int(rect.minX.rounded())), bx = min(x1, Int(rect.maxX.rounded()) - 1)
             let ay = max(y0, Int(rect.minY.rounded(.down))), by = min(y1, Int(rect.maxY.rounded(.up)))
@@ -334,6 +334,8 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
 // spans more cells than it has characters gets a space in each empty cell between its glyphs,
 // and a thin mark (| l I _ " ' `) that sits on an empty cell, or past the last inked one, goes.
 private let phantomMarks: Set<Character> = ["|", "l", "I", "_", "\"", "'", "`"]
+/// Code starts names with an underscore (`_compute`, `__dirname`): never taken from a word's front.
+private let leadingPhantomMarks = phantomMarks.subtracting(["_"])
 
 private func restoreSpaces(_ lines: inout [OCRLine], in image: CGImage, raster makeRaster: () -> GrayRaster?) {
     guard lines.count >= 2 || lines.first.map({ $0.words.count >= 2 }) == true else { return }
@@ -352,23 +354,37 @@ private func restoreSpaces(_ lines: inout [OCRLine], in image: CGImage, raster m
         return extra >= -1 && (phantomMarks.contains(word.text.first!) || phantomMarks.contains(word.text.last!))
     }
     guard lines.contains(where: { $0.words.contains(where: candidate) }), let raster = makeRaster() else { return }
+    // Where each word's cells start: on the grid, corrected by how far the boxes of the words around
+    // it (25 columns either way, every row) sit off the grid. One box is off by up to half a cell;
+    // the grid's pitch, a hair off, drifts across a long row.
+    func column(_ word: OCRWord) -> CGFloat { ((word.box.minX - grid.origin) / grid.charWidth).rounded() }
+    let offsets = lines.flatMap(\.words).map { (column: column($0), offset: ($0.box.minX - grid.origin) / grid.charWidth - column($0)) }
+    func cellStart(_ word: OCRWord) -> CGFloat {
+        let first = column(word)
+        let near = offsets.filter { abs($0.column - first) <= 25 }.map(\.offset).sorted()
+        let phase = near.isEmpty ? 0 : near[near.count / 2]
+        return (grid.origin + grid.padding / 2 + (first + phase) * grid.charWidth) * width
+    }
     for lineIndex in lines.indices {
         let row = lines[lineIndex].box
         let top = (1 - row.maxY) * height, bottom = (1 - row.minY) * height
         let band = CGRect(x: row.minX * width, y: top - (bottom - top) * 0.1, width: row.width * width, height: (bottom - top) * 1.2)
-        guard let ink = raster.inkTest(in: band) else { continue }
+        // Taking a character out needs its cell clearly empty: a taller band (an underscore sits
+        // below the baseline) and faint ink (a dim or colored glyph) count too.
+        let deep = CGRect(x: band.minX, y: band.minY, width: band.width, height: (bottom - top) * 1.3)
+        guard let ink = raster.inkTest(in: band), let faint = raster.inkTest(in: deep, divisor: 12) else { continue }
         for wordIndex in lines[lineIndex].words.indices {
             let word = lines[lineIndex].words[wordIndex]
             guard candidate(word), let span = cells(word) else { continue }
-            let first = ((word.box.minX - grid.origin) / grid.charWidth).rounded()
             // The middle of each cell: glyphs sit centered in their cells, so a neighbor's ink stays out.
-            func inked(_ index: Int) -> Bool {
-                let start = (grid.origin + grid.padding / 2) * width + (first + CGFloat(index)) * cell
-                return ink(CGRect(x: start + cell * 0.2, y: band.minY, width: cell * 0.6, height: band.height))
+            let start = cellStart(word)
+            // Emptiness, to take a mark out, is checked across nearly the whole cell.
+            func cellRect(_ index: Int, _ band: CGRect, inner: CGFloat = 0.6) -> CGRect {
+                CGRect(x: start + CGFloat(index) * cell + cell * (1 - inner) / 2, y: band.minY, width: cell * inner, height: band.height)
             }
-            let marks = (0..<span).map(inked)
             var characters = Array(word.text)
             if span > characters.count {
+                let marks = (0..<span).map { ink(cellRect($0, band)) }
                 guard let firstInk = marks.firstIndex(of: true), let lastInk = marks.lastIndex(of: true),
                       marks[firstInk...lastInk].filter({ $0 }).count == characters.count else { continue }
                 let empty = marks[firstInk...lastInk].filter { !$0 }.count
@@ -377,17 +393,20 @@ private func restoreSpaces(_ lines: inout [OCRLine], in image: CGImage, raster m
                 lines[lineIndex].words[wordIndex].text = String((firstInk...lastInk).map { marks[$0] ? next.next()! : " " })
                 continue
             }
+            let marks = (0..<span).map { faint(cellRect($0, deep, inner: 0.9)) }
             // A word whose box sits on the grid has no ink right before or after it.
-            guard !inked(-1), !inked(span) else { continue }
+            guard !faint(cellRect(-1, deep)), !faint(cellRect(span, deep)) else { continue }
             var box = word.box
             if characters.count == span + 1 {
                 // One character more than the box holds, every cell inked: the extra mark has no glyph.
                 guard marks.allSatisfy({ $0 }) else { continue }
-                if phantomMarks.contains(characters.last!) { characters.removeLast() } else { characters.removeFirst() }
+                if phantomMarks.contains(characters.last!) { characters.removeLast() }
+                else if leadingPhantomMarks.contains(characters.first!) { characters.removeFirst() }
+                else { continue }
             } else {
                 let lead = marks.prefix { !$0 }.count, trail = marks.reversed().prefix { !$0 }.count
                 guard lead + trail >= 1, lead + trail <= 2, span - lead - trail >= 2, marks[lead..<(span - trail)].allSatisfy({ $0 }),
-                      characters.prefix(lead).allSatisfy(phantomMarks.contains), characters.suffix(trail).allSatisfy(phantomMarks.contains)
+                      characters.prefix(lead).allSatisfy(leadingPhantomMarks.contains), characters.suffix(trail).allSatisfy(phantomMarks.contains)
                 else { continue }
                 characters = Array(characters[lead..<(span - trail)])
                 box = CGRect(x: box.minX + CGFloat(lead) * grid.charWidth, y: box.minY,

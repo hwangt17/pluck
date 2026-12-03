@@ -235,6 +235,46 @@ struct RecognitionTests {
                             "German compounds like all of these still fill a row"]
             check(checked == expected, "\(font.fontName) \(Int(scale))x cell check: \(checked)")
         }
+        // Do no harm: real marks at a word's edges (`_compute`, `__dirname`, quotes, backticks, bars,
+        // I, a trailing _) read right stay, with the word boxes a quarter cell off either way, and with
+        // every other word drawn dim (syntax colors) so the row's bright text sets the contrast.
+        let edges = ["x = _compute(a) + 1 and __dirname x", "echo 'it' and `code` here ok", "a || b I am foo_ bar |grep",
+                     "__init__ |cut 'x' `y` _x_ l00p", "say \"hi\" or 'no' |tee I'll"]
+        for (font, scale, dark) in [(menlo, CGFloat(1), true), (menlo, CGFloat(1), false), (NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), CGFloat(2), true),
+                                    (NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), CGFloat(1), false)] {
+            for shift in [CGFloat(-0.25), 0, 0.25] {
+                let cell = ("M" as NSString).size(withAttributes: [.font: font]).width
+                let pitch = ceil(font.ascender - font.descender + font.leading) * 1.2
+                let width = CGFloat(60) * cell + 36, height = CGFloat(edges.count) * pitch + 36
+                let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                context.scaleBy(x: scale, y: scale)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                (dark ? NSColor(white: 0.12, alpha: 1) : NSColor.white).setFill(); NSRect(x: 0, y: 0, width: width, height: height).fill()
+                let bright = dark ? NSColor(white: 0.93, alpha: 1) : NSColor.black
+                let dim = dark ? NSColor(srgbRed: 0.25, green: 0.35, blue: 0.5, alpha: 1) : NSColor(white: 0.72, alpha: 1)
+                var rows: [[(text: String, box: CGRect)]] = []
+                for (index, line) in edges.enumerated() {
+                    let styled = NSMutableAttributedString(string: line, attributes: [.font: font, .foregroundColor: bright])
+                    var words: [(text: String, box: CGRect)] = []
+                    var column = 0
+                    for (number, word) in line.split(separator: " ").enumerated() {
+                        let first = line.distance(from: line.startIndex, to: line.range(of: word, range: line.index(line.startIndex, offsetBy: column)..<line.endIndex)!.lowerBound)
+                        if number % 2 == 1 { styled.addAttribute(.foregroundColor, value: dim, range: NSRange(location: first, length: word.count)) }
+                        let y = height - 18 - CGFloat(index + 1) * pitch
+                        words.append((String(word), CGRect(x: (18 + (CGFloat(first) - 0.35 + shift) * cell) / width, y: y / height,
+                                                           width: (CGFloat(word.count) + 0.7) * cell / width, height: (font.ascender - font.descender) / height)))
+                        column = first + word.count
+                    }
+                    styled.draw(at: NSPoint(x: 18, y: height - 18 - CGFloat(index + 1) * pitch))
+                    rows.append(words)
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                let checked = checkingCells(rows, in: context.makeImage()!).map { $0.joined(separator: " ") }
+                check(checked == edges, "\(font.fontName) \(Int(font.pointSize)) \(Int(scale))x \(dark ? "dark" : "light") shift \(shift) edge marks: \(checked)")
+            }
+        }
         // Marks the corrected reading gets right and the uncorrected one wrong; nothing else changes.
         for (literal, corrected, expected) in [("argv|1:]:", "argv[1:]:", "argv[1:]:"), ("~/Library/Application|", "~/Library/Application\\", "~/Library/Application\\"),
                                                ("S&", "&&", "&&"), ("S", "$", "$"), ("==", "==>", "==>")] {
