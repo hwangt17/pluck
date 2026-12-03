@@ -1,0 +1,13 @@
+import Foundation
+
+/// Rows and columns of a TSV table (the widest row counts).
+func tableSize(tsv: String) -> (rows: Int, columns: Int) {
+    let rows = tsv.components(separatedBy: .newlines).filter { !$0.isEmpty }
+    return (rows.count, rows.map { $0.components(separatedBy: "\t").count }.max() ?? 0)
+}
+
+struct HistoryRow: Identifiable, Equatable {
+    let id: UUID
+    var title: String
+    var monospaced: Bool
+}

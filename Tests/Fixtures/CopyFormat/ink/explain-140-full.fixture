@@ -1,0 +1,40 @@
+@@ width 140
+@@ copied
+> why does the clipboard history lose formatting when I copy from tmux?
+
+⏺ The terminal hands macOS whatever is drawn on the screen, row by row. tmux draws every row itself, so a long line that tmux wrapped
+  arrives as two or three separate lines, and the spaces it uses to pad the right edge come along too.
+
+  There are three ways to get the original back:
+
+  1. Ask tmux for the pane's text with capture-pane -J, which joins the rows it wrapped and keeps the real line breaks.
+  2. Guess from the shape of the text: rows that end exactly at the pane's width were cut by the terminal.
+  3. Use the terminal's own copy, which works without tmux but not through it.
+
+  Pluck tries the first and falls back to the second, so the copy pastes the way it looked before it was wrapped.
+@@ truth
+> why does the clipboard history lose formatting when I copy from tmux?
+
+The terminal hands macOS whatever is drawn on the screen, row by row. tmux draws every row itself, so a long line that tmux wrapped arrives as two or three separate lines, and the spaces it uses to pad the right edge come along too.
+
+There are three ways to get the original back:
+
+1. Ask tmux for the pane's text with capture-pane -J, which joins the rows it wrapped and keeps the real line breaks.
+2. Guess from the shape of the text: rows that end exactly at the pane's width were cut by the terminal.
+3. Use the terminal's own copy, which works without tmux but not through it.
+
+Pluck tries the first and falls back to the second, so the copy pastes the way it looked before it was wrapped.
+@@ pane
+> why does the clipboard history lose formatting when I copy from tmux?
+
+⏺ The terminal hands macOS whatever is drawn on the screen, row by row. tmux draws every row itself, so a long line that tmux wrapped
+  arrives as two or three separate lines, and the spaces it uses to pad the right edge come along too.
+
+  There are three ways to get the original back:
+
+  1. Ask tmux for the pane's text with capture-pane -J, which joins the rows it wrapped and keeps the real line breaks.
+  2. Guess from the shape of the text: rows that end exactly at the pane's width were cut by the terminal.
+  3. Use the terminal's own copy, which works without tmux but not through it.
+
+  Pluck tries the first and falls back to the second, so the copy pastes the way it looked before it was wrapped.
+@@ end

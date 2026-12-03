@@ -1,0 +1,22 @@
+@@ width 60
+@@ copied
+2026-12-03T09:14:22.418Z INFO  server listening on http://12
+7.0.0.1:4310 (pid 48211, node v22.11.0, env production)
+2026-12-03T09:14:23.002Z WARN  cache miss for key "history:i
+ndex:v2:6F1A2B3C" after 3 retries; falling back to disk read
+ at /var/tmp
+2026-12-03T09:14:23.511Z INFO  ready
+2026-12-03T09:14:24.120Z ERROR request GET /api/history?limi
+t=500&cursor=eyJpZCI6IjZGMUEyQjNDIn0 failed: timeout after 3
+0000ms
+@@ truth
+2026-12-03T09:14:22.418Z INFO  server listening on http://127.0.0.1:4310 (pid 48211, node v22.11.0, env production)
+2026-12-03T09:14:23.002Z WARN  cache miss for key "history:index:v2:6F1A2B3C" after 3 retries; falling back to disk read at /var/tmp
+2026-12-03T09:14:23.511Z INFO  ready
+2026-12-03T09:14:24.120Z ERROR request GET /api/history?limit=500&cursor=eyJpZCI6IjZGMUEyQjNDIn0 failed: timeout after 30000ms
+@@ pane
+2026-12-03T09:14:22.418Z INFO  server listening on http://127.0.0.1:4310 (pid 48211, node v22.11.0, env production)
+2026-12-03T09:14:23.002Z WARN  cache miss for key "history:index:v2:6F1A2B3C" after 3 retries; falling back to disk read at /var/tmp
+2026-12-03T09:14:23.511Z INFO  ready
+2026-12-03T09:14:24.120Z ERROR request GET /api/history?limit=500&cursor=eyJpZCI6IjZGMUEyQjNDIn0 failed: timeout after 30000ms
+@@ end

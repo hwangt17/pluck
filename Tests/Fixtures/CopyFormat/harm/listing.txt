@@ -1,0 +1,7 @@
+total 48
+drwxr-xr-x  12 devops  staff   384 Dec  3 09:14 .
+drwxr-xr-x   8 devops  staff   256 Dec  1 18:40 ..
+-rw-r--r--   1 devops  staff  1063 Dec  3 09:14 Info.plist
+-rwxr-xr-x   1 devops  staff  1931 Dec  3 09:14 build.sh
+drwxr-xr-x  34 devops  staff  1088 Dec  3 09:14 Sources
+-rwxr-xr-x   1 devops  staff  1122 Dec  3 09:14 test.sh

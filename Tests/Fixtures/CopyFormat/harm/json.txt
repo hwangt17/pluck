@@ -1,0 +1,8 @@
+{
+  "name": "pluck",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "./build.sh",
+    "test": "./test.sh"
+  }
+}

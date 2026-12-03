@@ -1,0 +1,19 @@
+# Pluck
+
+Pluck copies text from anywhere on the screen. Press the shortcut, drag over the text, and it lands on the clipboard ready to paste, with tables kept as tables.
+
+## Install
+
+1. Download the latest release.
+2. Move Pluck to Applications.
+3. Open it and allow Screen Recording.
+
+## Shortcuts
+
+- ⌥C copies text or a table.
+- ⌥⇧C copies a terminal area exactly.
+- ⌥V opens the clipboard history.
+
+```sh
+./build.sh && open build/Pluck.app
+```

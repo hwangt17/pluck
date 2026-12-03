@@ -1,0 +1,1 @@
+This is a single long line that someone copied from a terminal on purpose, and it should come back exactly as it was, without any change at all, because there is nothing to join.

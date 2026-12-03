@@ -1,0 +1,28 @@
+@@ width 100
+@@ copied
+ id  | name                     | email
+tus
+-----+--------------------------+----------------------
+-----
+   1 | Alex Example             | alexex@example.com
+ive
+   2 | Pluck Test Account       | pluck.tests+fixtures@
+ding
+(2 rows)
+@@ truth
+ id  | name                     | email
+tus
+-----+--------------------------+----------------------
+-----
+   1 | Alex Example             | alexex@example.com
+ive
+   2 | Pluck Test Account       | pluck.tests+fixtures@
+ding
+(2 rows)
+@@ pane
+ id  | name                     | email                                  | created_at          | status
+-----+--------------------------+----------------------------------------+---------------------+---------
+   1 | Alex Example             | alexex@example.com                     | 2026-11-03 09:14:22 | active
+   2 | Pluck Test Account       | pluck.tests+fixtures@example.org       | 2026-11-28 17:40:05 | pending
+(2 rows)
+@@ end

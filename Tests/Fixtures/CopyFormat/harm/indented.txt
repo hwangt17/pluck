@@ -1,0 +1,4 @@
+        if !historyPaused { store.start() }
+        setupMenu()
+        setupFeedback()
+        registerHotKeys()

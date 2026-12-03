@@ -1,0 +1,40 @@
+@@ width 140
+@@ copied
+⏺ Here is the polling change. While a terminal is in front the timer runs every tenth of a second, which costs almost nothing because it
+  only reads the pasteboard's change count:
+
+  func setFastPolling(_ fast: Bool) {
+      guard fast != isFast else { return }
+      isFast = fast
+      timer?.invalidate()
+      timer = nil
+      start()
+  }
+
+  Everything else stays at half a second, as before.
+@@ truth
+Here is the polling change. While a terminal is in front the timer runs every tenth of a second, which costs almost nothing because it only reads the pasteboard's change count:
+
+func setFastPolling(_ fast: Bool) {
+    guard fast != isFast else { return }
+    isFast = fast
+    timer?.invalidate()
+    timer = nil
+    start()
+}
+
+Everything else stays at half a second, as before.
+@@ pane
+⏺ Here is the polling change. While a terminal is in front the timer runs every tenth of a second, which costs almost nothing because it
+  only reads the pasteboard's change count:
+
+  func setFastPolling(_ fast: Bool) {
+      guard fast != isFast else { return }
+      isFast = fast
+      timer?.invalidate()
+      timer = nil
+      start()
+  }
+
+  Everything else stays at half a second, as before.
+@@ end

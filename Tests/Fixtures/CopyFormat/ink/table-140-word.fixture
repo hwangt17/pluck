@@ -1,0 +1,40 @@
+@@ width 140
+@@ copied
+Here is how each terminal behaves when you copy a line that wrapped at the edge of the window:
+
+  ┌──────────────┬─────────────────────┬──────────────┐
+  │ Terminal     │ Joins its own wraps │ Through tmux │
+  ├──────────────┼─────────────────────┼──────────────┤
+  │ Terminal.app │ Yes                 │ No           │
+  ├──────────────┼─────────────────────┼──────────────┤
+  │ iTerm2       │ Yes                 │ No           │
+  ├──────────────┼─────────────────────┼──────────────┤
+  │ Ghostty      │ Yes                 │ No           │
+  └──────────────┴─────────────────────┴──────────────┘
+
+  So the fix matters most when tmux is in the middle, which is how you work.
+@@ truth
+Here is how each terminal behaves when you copy a line that wrapped at the edge of the window:
+
+| Terminal | Joins its own wraps | Through tmux |
+| --- | --- | --- |
+| Terminal.app | Yes | No |
+| iTerm2 | Yes | No |
+| Ghostty | Yes | No |
+
+So the fix matters most when tmux is in the middle, which is how you work.
+@@ pane
+⏺ Here is how each terminal behaves when you copy a line that wrapped at the edge of the window:
+
+  ┌──────────────┬─────────────────────┬──────────────┐
+  │ Terminal     │ Joins its own wraps │ Through tmux │
+  ├──────────────┼─────────────────────┼──────────────┤
+  │ Terminal.app │ Yes                 │ No           │
+  ├──────────────┼─────────────────────┼──────────────┤
+  │ iTerm2       │ Yes                 │ No           │
+  ├──────────────┼─────────────────────┼──────────────┤
+  │ Ghostty      │ Yes                 │ No           │
+  └──────────────┴─────────────────────┴──────────────┘
+
+  So the fix matters most when tmux is in the middle, which is how you work.
+@@ end

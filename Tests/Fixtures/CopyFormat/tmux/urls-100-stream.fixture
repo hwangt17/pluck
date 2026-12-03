@@ -1,0 +1,14 @@
+@@ width 100
+@@ copied
+s://developer.apple.com/documentation/appkit/nspasteboard/1533566-changecount?language=objc
+/Users/dev-builder/code/ScreenCopy/Tests/Fixtures/CopyFormat/source/a-very-long-directory-name/with/
+nested/parts/file.
+@@ truth
+s://developer.apple.com/documentation/appkit/nspasteboard/1533566-changecount?language=objc
+/Users/dev-builder/code/ScreenCopy/Tests/Fixtures/CopyFormat/source/a-very-long-directory-name/with/nested/parts/file.
+@@ pane
+Open https://github.com/hwangt17/pluck/pull/128/files#diff-6f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081 to review the change.
+https://developer.apple.com/documentation/appkit/nspasteboard/1533566-changecount?language=objc
+/Users/dev-builder/code/ScreenCopy/Tests/Fixtures/CopyFormat/source/a-very-long-directory-name/with/nested/parts/file.txt
+See ~/Library/Application Support/Pluck/blobs/6F1A2B3C-4D5E-6F70-8192-A3B4C5D6E7F8.plist for the stored copy.
+@@ end

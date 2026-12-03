@@ -1,0 +1,13 @@
+name: pluck
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the app bundle and run every test in the Tests folder one by one
+        run: |
+          ./build.sh
+          ./test.sh
