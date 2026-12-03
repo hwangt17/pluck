@@ -19,6 +19,7 @@ private final class HistoryPanel: NSPanel {
     var navigate: ((Int) -> Void)?
     var choose: ((_ paste: Bool) -> Void)?
     var dismissPicker: (() -> Void)?
+    var deleteSelection: (() -> Void)?
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, isKeyWindow,
@@ -30,6 +31,9 @@ private final class HistoryPanel: NSPanel {
             case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): choose?(true); return
             case (kVK_Return, .command), (kVK_ANSI_KeypadEnter, .command): choose?(false); return
             case (kVK_Escape, []): dismissPicker?(); return
+            case (kVK_Delete, .command), (kVK_ForwardDelete, .command): deleteSelection?(); return
+            case (kVK_Delete, []) where firstResponder is NSTableView: deleteSelection?(); return
+            case (kVK_ForwardDelete, []) where firstResponder is NSTableView: deleteSelection?(); return
             default: break
             }
         }
@@ -375,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
             if paste { self?.restoreSelectedEntry() } else { self?.copySelectedEntry() }
         }
         panel.dismissPicker = { [weak self] in self?.dismissHistory() }
+        panel.deleteSelection = { [weak self] in self?.deleteSelectedEntry() }
         panel.title = "Clipboard History"
         panel.center()
         panel.isReleasedWhenClosed = false
@@ -422,11 +427,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         historyTable = table
     }
 
-    private func reloadHistory() {
+    private func reloadHistory(selecting row: Int = 0) {
         let query = searchField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         shownEntries = store.search(query)
         historyTable?.reloadData()
-        if !shownEntries.isEmpty { historyTable?.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
+        if !shownEntries.isEmpty {
+            let selected = min(max(0, row), shownEntries.count - 1)
+            historyTable?.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
+            historyTable?.scrollRowToVisible(selected)
+        }
         updateMarkdownButton()
     }
     func tableViewSelectionDidChange(_ notification: Notification) { updateMarkdownButton() }
@@ -467,14 +476,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
 
     @objc private func copySelectedEntry() {
         guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
-        guard store.restore(shownEntries[row]) else { showError("Could not restore this entry to the clipboard."); return }
+        guard restore(shownEntries[row]) else { return }
         historyWindow?.orderOut(nil)
         previousApp?.activate(options: [])
     }
 
     @objc private func restoreSelectedEntry() {
         guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
-        guard store.restore(shownEntries[row]) else { showError("Could not restore this entry to the clipboard."); return }
+        guard restore(shownEntries[row]) else { return }
         historyWindow?.orderOut(nil)
         guard let app = previousApp, !app.isTerminated else { showManualPasteMessage(); return }
         app.activate(options: [])
@@ -510,7 +519,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         if historyPaused { store.stop() } else { store.start() }
         pauseItem?.title = historyPaused ? "Resume History" : "Pause History"
     }
-    @objc private func clearHistory() { store.clear(); reloadHistory() }
+    private func restore(_ entry: ClipEntry) -> Bool {
+        if entry.kind == .tooBig {
+            showError("This copy was too big to keep in clipboard history, so it can't be pasted again.")
+            return false
+        }
+        guard store.restore(entry) else { showError("Could not restore this entry to the clipboard."); return false }
+        return true
+    }
+    private func deleteSelectedEntry() {
+        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
+        store.delete(shownEntries[row].id)
+        reloadHistory(selecting: row)
+    }
+    @objc private func clearHistory() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Clear clipboard history?"
+        alert.informativeText = "This removes every saved copy, including images. It can't be undone."
+        alert.addButton(withTitle: "Clear History")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        store.clear()
+        reloadHistory()
+    }
     @objc private func quit() { NSApp.terminate(nil) }
     private func showError(_ message: String) {
         let alert = NSAlert()
