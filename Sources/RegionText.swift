@@ -1,8 +1,8 @@
 import AppKit
 import ApplicationServices
 
-// Exact text from web content under a selection: Safari, Mail, Chrome-family browsers and
-// Electron apps, whose text lives in an AXWebArea that `nativeTextCapture` can't read (each run
+// Exact text from web content under a selection: Safari and Mail, and Chromium browsers and
+// Electron apps only when their accessibility is on (Pluck never turns it on in Chrome), whose text lives in an AXWebArea that `nativeTextCapture` can't read (each run
 // is its own element). Each OCR row is an anchor: the app's text marker at the row's centre gives
 // the visual line under it, its text as the app has it and its glyph bounds. A line is used only
 // when its bounds sit inside the selection and its text agrees with the pixels' reading of that
@@ -93,11 +93,11 @@ func isSameSourceLine(_ a: SourceLine, _ b: SourceLine) -> Bool {
         && abs(a.bounds.maxX - b.bounds.maxX) < 1
 }
 
-/// What goes between two lines: the app's own whitespace between them decides. A newline in it
-/// is a line or paragraph break (at most a blank line), other whitespace is a soft wrap (one
-/// space), nothing at all is a word the page wrapped mid-way (a URL, CJK text). Lines that aren't
-/// next to each other in the app's text (another column, text between them the pixels didn't
-/// show) go on new lines.
+/// What goes between two lines by the app's own whitespace between them. A newline in it is a
+/// line or paragraph break, other whitespace is a soft wrap (one space), nothing at all is a word
+/// the page wrapped mid-way (a URL, CJK text). Lines that aren't next to each other in the app's
+/// text (another column, text between them the pixels didn't show) go on new lines. The pixels
+/// then get a say (`PixelJoin`).
 func sourceJoin(_ a: SourceLine, _ b: SourceLine, gap: String?) -> String {
     guard b.bounds.minY >= a.bounds.minY - a.bounds.height * 0.3, let gap else { return "\n" }
     let between = a.trailing + gap + b.leading
@@ -105,9 +105,46 @@ func sourceJoin(_ a: SourceLine, _ b: SourceLine, gap: String?) -> String {
     let newlines = between.filter(\.isNewline).count
     if newlines > 0 {
         let after = between.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last.map(String.init) ?? ""
-        return String(repeating: "\n", count: min(newlines, 2)) + sourceIndent(after)
+        return String(repeating: "\n", count: newlines) + sourceIndent(after)
     }
     return between.isEmpty ? "" : " "
+}
+
+/// What the pixels allow between two OCR rows (screen rectangles, top-left origin): a soft wrap
+/// only when the next row is right below, starts no further right, and the first row ends where
+/// the next row's first word wouldn't have fitted; no space at all only when the first row also
+/// runs to the block's right edge and doesn't end a sentence; and no more line breaks than the
+/// gap between the rows has room for.
+struct PixelJoin: Equatable {
+    var soft: Bool
+    var glued: Bool
+    var maxNewlines: Int
+
+    init(previous: (box: CGRect, text: String), next: (box: CGRect, text: String), blockRight: CGFloat) {
+        let height = max(1, min(previous.box.height, next.box.height))
+        let char = height * 0.5
+        let gap = next.box.minY - previous.box.maxY
+        let below = next.box.minY > previous.box.midY
+        let firstWord = next.text.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        let firstWordWidth = next.box.width * CGFloat(firstWord.count) / CGFloat(max(1, next.text.count))
+        let room = blockRight - previous.box.maxX
+        soft = below && gap <= height * 0.8 && next.box.minX <= previous.box.minX + char && room <= firstWordWidth + char
+        let last = previous.text.last, first = next.text.first
+        glued = soft && room <= char * 1.5 && last.map { !$0.isWhitespace && !".!?;:".contains($0) } == true
+            && first.map { !$0.isWhitespace } == true
+        // A blank row takes about a line's pitch (the row's height plus leading).
+        maxNewlines = below ? 1 + max(0, Int((gap / (height * 1.4)).rounded())) : 1
+    }
+}
+
+/// The app's join, checked against the pixels: a join the pixels don't show becomes a line break,
+/// and blank lines are capped at what the pixels show.
+func checkedJoin(_ join: String, _ pixels: PixelJoin) -> String {
+    if join.isEmpty { return pixels.glued ? "" : "\n" }
+    if join == " " { return pixels.soft ? " " : "\n" }
+    let newlines = join.prefix { $0 == "\n" }.count
+    guard newlines > 0 else { return "\n" }
+    return String(repeating: "\n", count: max(1, min(newlines, pixels.maxNewlines))) + join.dropFirst(newlines)
 }
 
 /// A line's indentation as the app has it (code in a <pre>): two or more spaces, or tabs. A
@@ -126,60 +163,76 @@ func removingCommonIndent(_ text: String) -> String {
     return rows.map { String($0.dropFirst(min(common, $0.prefix { $0 == " " || $0 == "\t" }.count))) }.joined(separator: "\n")
 }
 
-/// Text for the per-line gate: whitespace runs as one space, quote and dash variants as one,
-/// and OCR's l/1/I/| and O/0/o look-alikes folded.
-private func gateCharacters(_ text: String) -> [Character] {
-    var out: [Character] = []
-    for character in text {
-        if character.isWhitespace {
-            if let last = out.last, last != " " { out.append(" ") }
-            continue
-        }
-        switch character {
-        case "‘", "’", "‚", "′", "`": out.append("'")
-        case "“", "”", "„", "″": out.append("\"")
-        case "–", "—", "−": out.append("-")
-        default: out.append(confusableCanonical(character))
+/// Words for the per-line gate, with quote and dash variants as one.
+private func gateWords(_ text: String) -> [[Character]] {
+    text.split(whereSeparator: \.isWhitespace).map { word in
+        word.map { character in
+            switch character {
+            case "‘", "’", "‚", "′", "`": return "'"
+            case "“", "”", "„", "″": return "\""
+            case "–", "—", "−": return "-"
+            default: return character
+            }
         }
     }
-    if out.last == " " { out.removeLast() }
-    return out
 }
 
-/// Levenshtein distance, or `limit + 1` as soon as it must exceed `limit`.
-func boundedEditDistance(_ a: [Character], _ b: [Character], limit: Int) -> Int {
-    if abs(a.count - b.count) > limit { return limit + 1 }
-    if a.isEmpty || b.isEmpty { return max(a.count, b.count) }
-    var previous = Array(0...b.count)
-    var current = [Int](repeating: 0, count: b.count + 1)
-    for i in 1...a.count {
-        current[0] = i
-        var rowMin = i
-        for j in 1...b.count {
-            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
-            rowMin = min(rowMin, current[j])
-        }
-        if rowMin > limit { return limit + 1 }
-        swap(&previous, &current)
+/// Characters a misreading changes the meaning of: digits, signs, currency and math symbols.
+func isProtectedCharacter(_ character: Character) -> Bool {
+    if character.isNumber || "+-±%‰#".contains(character) { return true }
+    return character.unicodeScalars.contains {
+        $0.properties.generalCategory == .currencySymbol || $0.properties.generalCategory == .mathSymbol
     }
-    return previous[b.count]
+}
+
+/// Vision's known look-alikes (l/1/I/|, O/0/o) count as the same character.
+private func sameGlyph(_ a: Character, _ b: Character) -> Bool {
+    a == b || confusableCanonical(a) == confusableCanonical(b)
+}
+
+/// Letter edits between the app's word and OCR's, or nil when they can't be the same word:
+/// a word with a digit must match character for character (look-alikes aside), and no edit
+/// may add, drop or change a digit, sign or symbol.
+func wordEdits(_ source: [Character], _ optical: [Character]) -> Int? {
+    if source.count == optical.count, zip(source, optical).allSatisfy(sameGlyph) { return 0 }
+    if source.contains(where: \.isNumber) { return nil }
+    let blocked = 1_000_000
+    var previous = [Int](repeating: 0, count: optical.count + 1)
+    for j in stride(from: 1, through: optical.count, by: 1) {
+        previous[j] = isProtectedCharacter(optical[j - 1]) ? blocked : previous[j - 1] + 1
+    }
+    for i in stride(from: 1, through: source.count, by: 1) {
+        var current = [Int](repeating: 0, count: optical.count + 1)
+        let sourceProtected = isProtectedCharacter(source[i - 1])
+        current[0] = sourceProtected ? blocked : previous[0] + 1
+        for j in stride(from: 1, through: optical.count, by: 1) {
+            let opticalProtected = isProtectedCharacter(optical[j - 1])
+            let substitute = sameGlyph(source[i - 1], optical[j - 1]) ? previous[j - 1]
+                : (sourceProtected || opticalProtected ? blocked : previous[j - 1] + 1)
+            let delete = sourceProtected ? blocked : previous[j] + 1
+            let insert = opticalProtected ? blocked : current[j - 1] + 1
+            current[j] = min(blocked, substitute, delete, insert)
+        }
+        previous = current
+    }
+    let edits = previous[optical.count]
+    return edits < blocked && edits <= max(1, source.count / 3) ? edits : nil
 }
 
 /// The stricter gate this path adds on top of `agreesWithCapture`: one app line against the
-/// pixels' reading of the same row. Spaces count (two runs read as one word fail), a few
-/// misread characters pass (the reason to prefer the app's text), and an extra or missing word
-/// (hidden text in the line, a clipped edge) fails.
+/// pixels' reading of the same row. The words must be the same words in the same order (an
+/// added or dropped word, such as "not" or hidden text, fails; so do two runs read as one
+/// word); within a word only misread letters pass, a few per line (the reason to prefer the
+/// app's text). Digits, signs and symbols must match (`wordEdits`).
 func sourceLineAgrees(_ source: String, _ optical: String) -> Bool {
-    let a = gateCharacters(source), o = gateCharacters(optical)
-    guard !a.isEmpty, !o.isEmpty, a.count <= 2000, o.count <= 2000 else { return false }
-    let longest = max(a.count, o.count)
-    guard abs(a.count - o.count) <= max(2, longest * 6 / 100) else { return false }
-    // Vision rarely splits or merges words in prose: a different word count is a different line
-    // (or runs the app joined without their space), except one slip in a long line.
-    let words = (a.split(separator: " ").count, o.split(separator: " ").count)
-    guard abs(words.0 - words.1) <= max(words.0, words.1) / 10 else { return false }
-    let limit = max(1, longest * 8 / 100)
-    return boundedEditDistance(a, o, limit: limit) <= limit
+    let a = gateWords(source), o = gateWords(optical)
+    guard !a.isEmpty, a.count == o.count, a.joined().count <= 2000, o.joined().count <= 2000 else { return false }
+    var edits = 0
+    for (word, read) in zip(a, o) {
+        guard let count = wordEdits(word, read) else { return false }
+        edits += count
+    }
+    return edits <= max(1, a.joined().count * 8 / 100)
 }
 
 /// Reads the app's text for a selection, one OCR row at a time. `rows` are the OCR rows in the
@@ -189,7 +242,7 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
     guard (1...80).contains(rows.count), !selection.isNull, !selection.isInfinite, !selection.isEmpty else {
         return RegionRead(verdict: .unsupported)
     }
-    var groups: [(line: SourceLine, optical: [String])] = []
+    var groups: [(line: SourceLine, optical: [String], boxes: [CGRect])] = []
     for row in rows {
         guard !budget.expired else { return RegionRead(verdict: .slow) }
         guard !row.box.isEmpty, !row.box.isInfinite, selection.insetBy(dx: -1, dy: -1).contains(row.box) else {
@@ -208,11 +261,12 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
         guard lineFitsSelection(line.bounds, selection) else { return RegionRead(verdict: .outside) }
         if let last = groups.last, isSameSourceLine(last.line, line) {
             groups[groups.count - 1].optical.append(row.text)
+            groups[groups.count - 1].boxes.append(row.box)
             continue
         }
         // The same line again after another: the rows and the app's lines don't line up.
         guard !groups.contains(where: { isSameSourceLine($0.line, line) }) else { return RegionRead(verdict: .unsupported) }
-        groups.append((line, [row.text]))
+        groups.append((line, [row.text], [row.box]))
     }
     var text = groups.first.map { sourceIndent($0.line.leading) } ?? ""
     for (index, group) in groups.enumerated() {
@@ -222,7 +276,12 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
             let gap = group.line.bounds.minY >= previous.bounds.minY - previous.bounds.height * 0.3
                 ? source.gap(from: previous, to: group.line) : nil
             guard !budget.expired else { return RegionRead(verdict: .slow) }
-            text += sourceJoin(previous, group.line, gap: gap.map(visibleSourceText))
+            let before = groups[index - 1]
+            let previousBox = before.boxes.last!, nextBox = group.boxes.first!
+            // The block's right edge: the furthest any row reaching across the previous row ends.
+            let blockRight = rows.map(\.box).filter { $0.minX < previousBox.maxX && $0.maxX > previousBox.minX }.map(\.maxX).max() ?? previousBox.maxX
+            let pixels = PixelJoin(previous: (previousBox, before.optical.last!), next: (nextBox, group.optical.first!), blockRight: blockRight)
+            text += checkedJoin(sourceJoin(previous, group.line, gap: gap.map(visibleSourceText)), pixels)
         }
         text += group.line.text
     }
@@ -302,8 +361,10 @@ final class WebAreaTextSource: RegionTextSource {
         guard !budget.expired else { return nil }
         if AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) != .success {
             // Some windows don't answer hit tests on the app; what's on screen at the point does.
+            // The system-wide element's timeout is the process's global one: put it back after.
             let system = AXUIElementCreateSystemWide()
             AXUIElementSetMessagingTimeout(system, budget.callTimeout)
+            defer { AXUIElementSetMessagingTimeout(system, 0) }
             hit = nil
             guard !budget.expired, AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success else { return nil }
         }
@@ -405,21 +466,27 @@ final class WebAreaTextSource: RegionTextSource {
     }
 }
 
-/// The live read for one capture: finds the web area under the first row in app `pid` (turning
-/// on an Electron app's switch once, when allowed) and reads the rows within `seconds`.
-func webTextCapture(selection: CGRect, rows: [(box: CGRect, text: String)], pid: pid_t, bundleID: String?,
-                    launched: Date?, allowSwitch: Bool, memory: AccessibilitySwitchMemory, seconds: TimeInterval) -> RegionRead {
-    guard AXIsProcessTrusted(), let first = rows.first else { return RegionRead(verdict: .unsupported) }
-    let budget = ReadBudget(seconds: seconds)
+/// Turns on an Electron app's accessibility switch, once per launch (see `AccessibilitySwitch`).
+/// Run off the capture's path: the app's tree takes a while to build, so the capture that turned
+/// it on can't use it anyway, and the calls never count against ⌥C's time.
+func switchOnAccessibility(pid: pid_t, bundleID: String?, launched: Date?, memory: AccessibilitySwitchMemory) {
+    guard AXIsProcessTrusted() else { return }
     let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, budget.callTimeout)
-    memory.prepare(pid: pid, launched: launched, bundleID: bundleID, allowed: allowSwitch, read: { name in
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    memory.prepare(pid: pid, launched: launched, bundleID: bundleID, allowed: true, read: { name in
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, name as CFString, &value) == .success else { return nil }
         return (value as? Bool) ?? (value as? NSNumber)?.boolValue
     }, write: { name in
         AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success
     })
+}
+
+/// The live read for one capture: finds the web area under the first row in app `pid` and reads
+/// the rows within `seconds`.
+func webTextCapture(selection: CGRect, rows: [(box: CGRect, text: String)], pid: pid_t, seconds: TimeInterval) -> RegionRead {
+    guard AXIsProcessTrusted(), let first = rows.first else { return RegionRead(verdict: .unsupported) }
+    let budget = ReadBudget(seconds: seconds)
     guard let source = WebAreaTextSource.locate(at: CGPoint(x: first.box.midX, y: first.box.midY), pid: pid, budget: budget) else {
         return RegionRead(verdict: budget.expired ? .slow : .unsupported)
     }

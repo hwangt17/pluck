@@ -65,17 +65,34 @@ final class FakeSource: RegionTextSource {
         precondition(soft.verdict == .used && soft.text == "The quick brown fox jumps over the lazy dog near the river bank.",
                      "soft wrap: \(soft)")
 
-        // A newline between lines is a break; two are a blank line; never more than two.
-        for (gap, join) in [("\n", "\n"), ("\n\n", "\n\n"), ("\n\n\n\n", "\n\n"), ("", " ")] {
-            let source = FakeSource([line("First heading here", row: 0), line("Second line of body text", row: 1)])
+        // A newline between lines is a break; blank lines only as many as the pixels have room for.
+        for (gap, nextRow, join) in [("\n", 1, "\n"), ("\n\n", 2, "\n\n"), ("\n\n\n\n", 2, "\n\n"), ("\n\n", 1, "\n"),
+                                      ("\n\n\n", 3, "\n\n\n")] {
+            let source = FakeSource([line("First heading here", row: 0, width: 150), line("Second line of body text", row: nextRow)])
             source.gaps["First heading here|Second line of body text"] = gap
-            let result = read(source, [row("First heading here", 0), row("Second line of body text", 1)])
-            let expected = "First heading here" + (gap.isEmpty ? "" : join) + "Second line of body text"
-            precondition(result.text == expected, "gap \(gap.debugDescription): \(result)")
+            let result = read(source, [row("First heading here", 0, width: 146), row("Second line of body text", nextRow)])
+            precondition(result.text == "First heading here" + join + "Second line of body text", "gap \(gap.debugDescription): \(result)")
         }
+        // A short heading the app runs straight into the next block ("end.Next"): the pixels show
+        // a new line, so it gets one, whether the app had no space or a space.
+        for gap in ["", " "] {
+            let glued = FakeSource([line("Short heading.", row: 0, width: 120), line("Next block of text runs on", row: 1)])
+            glued.gaps["Short heading.|Next block of text runs on"] = gap
+            let result = read(glued, [row("Short heading.", 0, width: 116), row("Next block of text runs on", 1)])
+            precondition(result.text == "Short heading.\nNext block of text runs on", "glued \(gap.debugDescription): \(result)")
+        }
+        // A full row that ends a sentence isn't a word wrapped mid-way.
+        let sentence = FakeSource([line("This full row ends a sentence.", row: 0), line("Another one starts here", row: 1)])
+        precondition(read(sentence, [row("This full row ends a sentence.", 0), row("Another one starts here", 1)]).text
+                     == "This full row ends a sentence.\nAnother one starts here")
+        // The next row indented further than the first: not a soft wrap.
+        let indentedNext = FakeSource([line("A full row of ordinary text", row: 0), line("an indented row", row: 1, x: 140, width: 200)])
+        indentedNext.gaps["A full row of ordinary text|an indented row"] = " "
+        precondition(read(indentedNext, [row("A full row of ordinary text", 0), row("an indented row", 1, x: 142, width: 196)]).text
+                     == "A full row of ordinary text\nan indented row")
         // WebKit keeps a paragraph's end in the line itself ("until evening.\n\n"), with an empty gap.
-        let ends = FakeSource([line("until evening.", row: 0, trailing: "\n\n"), line("Next paragraph starts", row: 1)])
-        precondition(read(ends, [row("until evening.", 0), row("Next paragraph starts", 1)]).text == "until evening.\n\nNext paragraph starts")
+        let ends = FakeSource([line("until evening.", row: 0, width: 100, trailing: "\n\n"), line("Next paragraph starts", row: 2)])
+        precondition(read(ends, [row("until evening.", 0, width: 96), row("Next paragraph starts", 2)]).text == "until evening.\n\nNext paragraph starts")
         // A word the page wrapped mid-way (a URL) joins with nothing.
         let url = FakeSource([line("https://example.com/a/very/long/", row: 0), line("path/to/the/page", row: 1)])
         precondition(read(url, [row("https://example.com/a/very/long/", 0), row("path/to/the/page", 1)]).text
@@ -115,12 +132,23 @@ final class FakeSource: RegionTextSource {
     }
 
     static func gate() {
-        precondition(boundedEditDistance(Array("kitten"), Array("sitting"), limit: 5) == 3)
-        precondition(boundedEditDistance(Array("abc"), Array("abcdefgh"), limit: 2) == 3, "stops past the limit")
         precondition(sourceLineAgrees("Hello world", "Hello world"))
         precondition(sourceLineAgrees("ls -la ~/Documents", "1s -1a ~/Documents"), "look-alikes fold")
         precondition(sourceLineAgrees("It’s a “quoted” word—really", "It's a \"quoted\" word-really"), "quote and dash variants")
-        precondition(sourceLineAgrees("A sentence with one misread character in it", "A sentence with one m1sread charactor in it"))
+        precondition(sourceLineAgrees("A sentence with one misread character in it", "A sentence with one mlsread charactor in it"))
+        precondition(sourceLineAgrees("Version v1.2 costs 10%", "Version vl.2 costs 1O%"), "look-alikes inside numbers")
+        // Digits, signs and symbols must match: one free edit is not for them.
+        for (app, pixels) in [("Growth was 5.2% this year", "Growth was -5.2% this year"), ("Growth was -5.2%", "Growth was 5.2%"),
+                              ("Price $5 today", "Price S5 today"), ("Total 1,250 items", "Total 1,350 items"),
+                              ("Rate 4.5 now", "Rate 45 now"), ("a + b", "a - b"), ("x = 1", "x - 1"), ("Room 42", "Room 4Z")] {
+            precondition(!sourceLineAgrees(app, pixels), "\(app) vs \(pixels)")
+        }
+        // The same words in the same order: a dropped "not" fails, however long the line.
+        precondition(!sourceLineAgrees("The change is not ready", "The change is ready"))
+        precondition(!sourceLineAgrees("The new build on this machine is not ready for the release we planned today",
+                                       "The new build on this machine is ready for the release we planned today"), "a 15-word line")
+        precondition(!sourceLineAgrees("is", "is not"))
+        precondition(!sourceLineAgrees("one two three", "one three two"), "order")
         precondition(!sourceLineAgrees("Read more about the new release", "Read more"), "hidden words in the line")
         precondition(!sourceLineAgrees("Helloworld", "Hello world"), "two runs read as one word")
         precondition(!sourceLineAgrees("Monday 14 March", "Tuesday 15 April"))
