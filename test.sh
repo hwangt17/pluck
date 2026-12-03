@@ -8,7 +8,8 @@ cd "${0:A:h}"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 sources=(${(f)"$(ls Sources/*.swift | grep -v '^Sources/App.swift$')"})
-sed '/^if CommandLine.arguments.count != 1/,$d' Tools/main.swift > "$out/CLIRender.swift"
+sed '/^\/\/ MARK: - Main/,$d' Tools/main.swift > "$out/CLIRender.swift"
+if grep -q 'NSPasteboard.general' "$out/CLIRender.swift"; then print -- "CLI test source still writes the pasteboard"; exit 1; fi
 failed=()
 for test in Tests/*.swift; do
     name=${test:t:r}
