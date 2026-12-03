@@ -124,6 +124,12 @@ struct LineInk {
         case 2:
             let upper = group[0], lower = group[1]
             guard upper.maxY < lower.minY, round(upper), Double(upper.maxY) < baseline - h * 0.25 else { return nil }
+            // Both parts of a mark sit around this line's baseline with nothing between
+            // them. With tight leading an `i` dot from the next row drops into the band,
+            // and the stem between the dots shows it is a letter (`time`, not `t;me`).
+            guard Double(lower.minY) <= baseline,
+                  !components.contains(where: { $0.minY > upper.maxY && $0.maxY < lower.minY
+                      && $0.minX <= max(upper.maxX, lower.maxX) && $0.maxX >= min(upper.minX, lower.minX) }) else { return nil }
             if descends(lower) || elongated(lower) { return ";" }
             if onBaseline(lower), round(lower) { return ":" }
             return nil

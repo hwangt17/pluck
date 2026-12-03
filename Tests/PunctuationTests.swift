@@ -2,9 +2,9 @@ import AppKit
 
 // Run: ./test.sh
 @main enum PunctuationTests {
-    static func render(_ lines: [String], font: NSFont, scale: CGFloat) -> CGImage {
+    static func render(_ lines: [String], font: NSFont, scale: CGFloat, leading: CGFloat = 1.6) -> CGImage {
         let size = font.pointSize, width: CGFloat = 520
-        let height = CGFloat(lines.count) * size * 1.6 + 30
+        let height = CGFloat(lines.count) * size * leading + 30
         let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.scaleBy(x: scale, y: scale)
@@ -13,7 +13,7 @@ import AppKit
         NSColor.white.setFill()
         NSRect(x: 0, y: 0, width: width, height: height).fill()
         for (index, line) in lines.enumerated() {
-            (line as NSString).draw(at: NSPoint(x: 14, y: height - 15 - CGFloat(index + 1) * size * 1.6),
+            (line as NSString).draw(at: NSPoint(x: 14, y: height - 15 - CGFloat(index + 1) * size * leading),
                                     withAttributes: [.font: font, .foregroundColor: NSColor.black])
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -54,6 +54,13 @@ import AppKit
                 let got = try recognizeCapture(render(["• item", "item one • item two"], font: font, scale: scale), asTable: false).string(forType: .string) ?? ""
                 precondition(got.hasPrefix("•") && got.contains("one • item"), "bullets at \(font.fontName) \(scale)x: \(got.debugDescription)")
             }
+        }
+        // Tight leading: an `i` dot from the row below fell into this row's band and,
+        // paired with this row's `i` dot, read as a semicolon (`time` -> `t;me`).
+        let stacked = Array(repeating: "nobody was surprised this time, it is quite likely", count: 4)
+        for (font, scale) in [(NSFont.systemFont(ofSize: 16), CGFloat(1)), (NSFont.systemFont(ofSize: 13), 1), (NSFont.systemFont(ofSize: 13), 2)] {
+            let text = try recognizeCapture(render(stacked, font: font, scale: scale, leading: 1.1), asTable: false).string(forType: .string) ?? ""
+            precondition(!text.contains(";"), "\(font.pointSize)pt \(scale)x tight leading: \(text)")
         }
         print("Punctuation tests passed")
     }
