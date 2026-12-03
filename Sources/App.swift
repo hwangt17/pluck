@@ -595,7 +595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
         case let .copied(item, report, text, exact):
             guard copyToClipboard(item) else { break }
             success = true
-            if !historyPaused, let newest = store.entries.first {
+            // Only if the copy just became the newest entry (an ignored front app skips history).
+            if !historyPaused, let newest = store.entries.first, abs(newest.date.timeIntervalSinceNow) < 2 {
                 lastPluck = LastPluck(entryKey: newest.key, app: report.app, exact: exact)
             }
             hudText = text
