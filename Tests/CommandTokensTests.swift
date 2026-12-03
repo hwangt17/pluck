@@ -19,6 +19,8 @@ import Foundation
                           "$ grep -I pattern", "I said 1s", "$ git show 9f1c0e7"] {
             precondition(fixed(unchanged) == unchanged, "\(unchanged) changed to \(fixed(unchanged))")
         }
+        precondition(foldingCyrillicLookalikes(["Dec", "з", "11:44"]) == ["Dec", "3", "11:44"])
+        precondition(foldingCyrillicLookalikes(["Привет", "з", "мир"]) == ["Привет", "з", "мир"])
         print("Command token tests passed")
     }
 }

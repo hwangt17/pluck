@@ -5,10 +5,6 @@ import Vision
 private struct OCRWord {
     var text: String
     let box: CGRect
-    // The observation the word came from and its character offset there. Words
-    // from one observation give a character pitch that box padding cannot skew.
-    var reading = 0
-    var column = 0
 }
 
 // One recognized observation in normalized coordinates of the full capture.
@@ -132,8 +128,7 @@ private func reading(_ observation: VNRecognizedTextObservation) throws -> Readi
             box = CGRect(x: line.minX + CGFloat(match.range.location) * unit, y: line.minY,
                          width: CGFloat(match.range.length) * unit, height: line.height)
         }
-        words.append(OCRWord(text: String(text[range]), box: box,
-                             column: text.distance(from: text.startIndex, to: range.lowerBound)))
+        words.append(OCRWord(text: String(text[range]), box: box))
     }
     return Reading(text: text, box: line, words: words)
 }
@@ -196,7 +191,7 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
             }
             let retry = try visionReadings(in: cropped, languageCorrection: languageCorrection).map { reading in
                 Reading(text: reading.text, box: place(reading.box), words: reading.words.map {
-                    OCRWord(text: $0.text, box: place($0.box), column: $0.column)
+                    OCRWord(text: $0.text, box: place($0.box))
                 })
             }
             let usable = { (list: [Reading]) in list.filter { !isVertical($0, in: image) } }
@@ -265,7 +260,7 @@ private func assembleLines(_ readings: [Reading]) throws -> [OCRLine] {
         return a.width * a.height > b.width * b.height
     }
     var accepted: [CGRect] = []
-    for (index, reading) in candidates {
+    for (_, reading) in candidates {
         let box = reading.box
         let area = box.width * box.height
         guard area > 0 else { continue }
@@ -276,11 +271,7 @@ private func assembleLines(_ readings: [Reading]) throws -> [OCRLine] {
         }
         guard !overlaps else { continue }
         accepted.append(box)
-        words += reading.words.map { word in
-            var word = word
-            word.reading = index
-            return word
-        }
+        words += reading.words
     }
     words.sort { $0.box.midY > $1.box.midY }
     var lines: [OCRLine] = []
@@ -297,11 +288,30 @@ private func assembleLines(_ readings: [Reading]) throws -> [OCRLine] {
     lines.sort { $0.box.midY > $1.box.midY }
     for index in lines.indices {
         lines[index].words.sort { $0.box.minX < $1.box.minX }
-        let corrected = correctCommandTokens(lines[index].words.map(\.text))
+        let corrected = correctCommandTokens(foldingCyrillicLookalikes(lines[index].words.map(\.text)))
         for (word, text) in corrected.enumerated() { lines[index].words[word].text = text }
     }
     guard !lines.isEmpty else { throw RecognitionError.noText }
     return lines
+}
+
+private let cyrillicLookalikes: [Character: Character] = [
+    "з": "3", "З": "3", "О": "O", "о": "o", "а": "a", "е": "e", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i",
+    "І": "I", "ѕ": "s", "ј": "j", "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "Р": "P", "С": "C",
+    "Т": "T", "Х": "X",
+]
+
+private func isCyrillic(_ character: Character) -> Bool {
+    character.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
+}
+
+// Without language correction Vision sometimes reads a Latin glyph or digit as
+// its Cyrillic twin (`Dec з` for `Dec 3`). Fold them back only when the line has
+// no real Cyrillic word (two or more Cyrillic letters together).
+func foldingCyrillicLookalikes(_ words: [String]) -> [String] {
+    guard words.contains(where: { $0.contains(where: isCyrillic) }),
+          !words.contains(where: { $0.filter(isCyrillic).count >= 2 }) else { return words }
+    return words.map { String($0.map { cyrillicLookalikes[$0] ?? $0 }) }
 }
 
 // Options, redirections and common command invocations are strong evidence of a
@@ -542,7 +552,11 @@ private func documentContent(_ lines: [OCRLine]) -> (String, String) {
         }
     }
     let wraps = wrappedRows(lines)
-    let indents = leadingIndentation(lines)
+    // Proportional text keeps indentation only when it reads as code; chat
+    // bubbles, centered titles and right-aligned dates are layout, not indents.
+    let codeLines = lines.filter { isCodeLine($0.words.map(\.text).joined(separator: " ")) }.count
+    var indents = codeLines * 2 >= lines.count ? leadingIndentation(lines) : Array(repeating: 0, count: lines.count)
+    if (indents.max() ?? 0) > 24 { indents = Array(repeating: 0, count: lines.count) }
     var row = 0
     let paragraphText = paragraphs.map { paragraph in
         var content = ""
@@ -671,6 +685,7 @@ private func isLikelyTable(_ lines: [OCRLine], text: String) -> Bool {
 /// Recognizes a captured image locally and returns pasteboard representations.
 func recognizeCapture(_ image: CGImage, asTable: Bool, reportWords: ([CGRect]) -> Void = { _ in }, reportLines: ([CGRect]) -> Void = { _ in }) throws -> NSPasteboardItem {
     var lines = try recognizedLines(in: image)
+    let original = lines
     let monospaced = !asTable && isMonospaced(lines)
     if monospaced, let literal = try? recognizedLines(in: terminalRecognitionImage(image), languageCorrection: false) {
         // Language correction inserts spaces into code (`main (argv)`); read
@@ -688,12 +703,54 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, reportWords: ([CGRect]) -
                 .joined(separator: "\n") + "\n</table>"
             return pasteboardItem(plain: boxed, htmlBody: body, table: true, monospaced: false)
         }
+        // Vision often drops box-drawing rules entirely; when the pixels show
+        // ruled lines and the corrected reading has aligned columns, keep the table.
+        let table = tableContent(original)
+        if isLikelyTable(original, text: table.0), hasHorizontalRules(in: image, around: original) {
+            let rows = table.0.components(separatedBy: "\n").filter { !isRuleRow($0) }
+            if rows.count >= 2 {
+                let tsv = rows.joined(separator: "\n")
+                let body = "<table>\n" + rows.map { "<tr>" + $0.components(separatedBy: "\t").map { "<td>" + escapeHTML($0) + "</td>" }.joined() + "</tr>" }
+                    .joined(separator: "\n") + "\n</table>"
+                return pasteboardItem(plain: tsv, htmlBody: body, table: true, monospaced: false)
+            }
+        }
         return pasteboardItem(plain: text, htmlBody: "<pre>\(escapeHTML(text))</pre>", table: false, monospaced: true)
     }
     let table = tableContent(lines)
     let useTable = asTable || isLikelyTable(lines, text: table.0)
     let (plain, body) = useTable ? table : documentContent(lines)
     return pasteboardItem(plain: plain, htmlBody: body, table: useTable, monospaced: false)
+}
+
+// A TSV row made only of rule characters (`+---+`, `|`, OCR'd box lines).
+private func isRuleRow(_ row: String) -> Bool {
+    row.allSatisfy { " \t+-|.:=_─━═│┃║┼┬┴├┤┌┐└┘十ーナ一".contains($0) }
+}
+
+// Long horizontal ink runs (table rules) at two or more heights of the text block.
+private func hasHorizontalRules(in image: CGImage, around lines: [OCRLine]) -> Bool {
+    guard let raster = GrayRaster(image) else { return false }
+    let block = lines.map(\.box).reduce(lines[0].box) { $0.union($1) }
+    let lineHeight = lines.map(\.box.height).sorted()[lines.count / 2] * CGFloat(raster.height)
+    let x0 = max(0, Int(block.minX * CGFloat(raster.width))), x1 = min(raster.width - 1, Int(block.maxX * CGFloat(raster.width)))
+    let y0 = max(0, Int((1 - block.maxY) * CGFloat(raster.height) - lineHeight))
+    let y1 = min(raster.height - 1, Int((1 - block.minY) * CGFloat(raster.height) + lineHeight))
+    guard x1 - x0 > 20, y1 > y0 else { return false }
+    var histogram = [Int](repeating: 0, count: 256)
+    for y in stride(from: y0, through: y1, by: 2) { for x in stride(from: x0, through: x1, by: 2) { histogram[Int(raster.pixels[y * raster.width + x])] += 1 } }
+    let background = histogram.indices.max { histogram[$0] < histogram[$1] } ?? 255
+    let needed = Int(Double(x1 - x0) * 0.4)
+    var ruleRows: [Int] = []
+    for y in y0...y1 {
+        var run = 0, longest = 0
+        for x in x0...x1 {
+            if abs(Int(raster.pixels[y * raster.width + x]) - background) > 60 { run += 1; longest = max(longest, run) } else { run = 0 }
+        }
+        if longest >= needed { ruleRows.append(y) }
+    }
+    guard let first = ruleRows.first, let last = ruleRows.last else { return false }
+    return CGFloat(last - first) > lineHeight * 0.5
 }
 
 private func pasteboardItem(plain: String, htmlBody body: String, table useTable: Bool, monospaced: Bool) -> NSPasteboardItem {

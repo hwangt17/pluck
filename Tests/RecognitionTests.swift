@@ -123,6 +123,27 @@ struct RecognitionTests {
         return context.makeImage()!
     }
 
+    // Proportional lines aligned left, right or centered.
+    static func rendered(_ lines: [(String, Character)], scale: CGFloat) -> CGImage {
+        let width: CGFloat = 900, size: CGFloat = 14
+        let height = CGFloat(lines.count) * size * 1.6 + 40
+        let context = CGContext(data: nil, width: Int(width * scale), height: Int(height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.black]
+        for (index, (line, align)) in lines.enumerated() {
+            let w = (line as NSString).size(withAttributes: attributes).width
+            let x = align == "r" ? width - 20 - w : align == "c" ? (width - w) / 2 : 20
+            (line as NSString).draw(at: NSPoint(x: x, y: height - 20 - CGFloat(index + 1) * size * 1.6), withAttributes: attributes)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()!
+    }
+
     static func exact(_ expected: [String], _ actual: String, _ label: String) {
         let wanted = expected.joined(separator: "\n")
         if actual != wanted {
@@ -179,7 +200,18 @@ struct RecognitionTests {
                     check((0..<count).allSatisfy { result.contains(String($0 * 113)) }, "numbers kept at \(scale)x")
                     check(!result.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }, "no CJK garbage at \(scale)x")
                 }
+                // Line boxes from a cropped retry map back to the full capture:
+                // one per row, top to bottom, inside the left text strip.
+                var boxes: [CGRect] = []
+                _ = try recognizeCapture(capture, asTable: false, reportLines: { boxes = $0 })
+                check(boxes.count == count, "\(boxes.count) line boxes for \(count) rows at \(scale)x")
+                check(zip(boxes, boxes.dropFirst()).allSatisfy { $0.midY > $1.midY }, "line boxes top to bottom at \(scale)x")
+                check(boxes.allSatisfy { $0.minX >= 0 && $0.minX < 0.03 && $0.maxX < 0.45 && $0.minY > 0 && $0.maxY < 1 }, "line boxes in the text strip at \(scale)x: \(boxes)")
             }
+            // Layout in proportional text is not indentation.
+            let chat = rendered([("Are you coming tonight?", "l"), ("Yes, around eight", "r"), ("Release Notes", "c"), ("Bring the charger please", "l")], scale: scale)
+            let chatText = text(try recognizeCapture(chat, asTable: false))
+            check(!chatText.components(separatedBy: "\n").contains { $0.hasPrefix(" ") }, "layout read as indentation at \(scale)x: \(chatText.debugDescription)")
             // Prose in a proportional font still wraps and keeps paragraphs.
             let prose = text(try recognizeCapture(render(["This is a wrapped sentence that continues", "on the next line with repeated repeated words.", "", "A separate paragraph follows."], mono: false, size: 16, width: 700, scale: scale), asTable: false))
             exact(["This is a wrapped sentence that continues on the next line with repeated repeated words.", "", "A separate paragraph follows."], prose, "prose \(scale)x")
