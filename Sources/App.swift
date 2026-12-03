@@ -1,0 +1,517 @@
+import AppKit
+import Carbon
+import ApplicationServices
+import ImageIO
+
+private let hotKeySignature: OSType = 0x53435059 // SCPY
+
+private func hotKeyHandler(_ nextHandler: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    guard let event, let userData else { return OSStatus(eventNotHandledErr) }
+    var identifier = EventHotKeyID()
+    let result = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier)
+    guard result == noErr, identifier.signature == hotKeySignature else { return OSStatus(eventNotHandledErr) }
+    let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+    DispatchQueue.main.async { delegate.performHotKey(identifier.id) }
+    return noErr
+}
+
+private final class HistoryPanel: NSPanel {
+    var navigate: ((Int) -> Void)?
+    var choose: ((_ paste: Bool) -> Void)?
+    var dismissPicker: (() -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, isKeyWindow,
+           (firstResponder as? NSTextView)?.hasMarkedText() != true {
+            let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
+            switch (Int(event.keyCode), modifiers) {
+            case (kVK_UpArrow, []): navigate?(-1); return
+            case (kVK_DownArrow, []): navigate?(1); return
+            case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): choose?(true); return
+            case (kVK_Return, .command), (kVK_ANSI_KeypadEnter, .command): choose?(false); return
+            case (kVK_Escape, []): dismissPicker?(); return
+            default: break
+            }
+        }
+        super.sendEvent(event)
+    }
+}
+
+@main
+final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    static func main() {
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+
+    private let store = ClipStore()
+    private var historyPaused = UserDefaults.standard.bool(forKey: "historyPaused")
+    private var pauseItem: NSMenuItem?
+    private var statusItem: NSStatusItem!
+    private var hotKeys: [EventHotKeyRef] = []
+    private var eventHandler: EventHandlerRef?
+    private var busy = false
+    private var previousApp: NSRunningApplication?
+    private var historyWindow: NSPanel?
+    private var searchField: NSSearchField?
+    private var markdownButton: NSButton?
+    private var historyTable: NSTableView?
+    private var shownEntries: [ClipEntry] = []
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        if !historyPaused { store.start() }
+        setupMenu()
+        registerHotKeys()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.stop()
+        for hotKey in hotKeys { UnregisterEventHotKey(hotKey) }
+        if let eventHandler { RemoveEventHandler(eventHandler) }
+    }
+
+    private func setupMenu() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Pluck")
+        statusItem.button?.toolTip = "Pluck"
+        let menu = NSMenu()
+        addItem("Copy Text or Table", action: #selector(captureText), key: "c", modifiers: .option, to: menu)
+        addItem("Capture Table", action: #selector(captureTable), key: "", to: menu)
+        addItem("Copy Table as Markdown", action: #selector(captureMarkdown), key: "", to: menu)
+        addItem("Capture Image", action: #selector(captureImage), key: "4", modifiers: [.command, .shift], to: menu)
+        addItem("Capture Window", action: #selector(captureWindow), key: "", to: menu)
+        addItem("Capture Full Screen", action: #selector(captureFullScreen), key: "", to: menu)
+        addItem("Copy Terminal Area Exactly", action: #selector(captureTerminalExactly), key: "", to: menu)
+        addItem("Copy Terminal Area", action: #selector(captureTerminal), key: "", to: menu)
+        menu.addItem(.separator())
+        addItem("Clipboard History…", action: #selector(showHistory), key: "v", modifiers: [.command, .shift], to: menu)
+        addItem("Enable Original Text Access…", action: #selector(enableOriginalText), key: "", to: menu)
+        let hint = NSMenuItem(title: "For selected terminal text, use ⌘C for exact text", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        menu.addItem(hint)
+        menu.addItem(.separator())
+        let pause = NSMenuItem(title: historyPaused ? "Resume History" : "Pause History", action: #selector(toggleHistory), keyEquivalent: "")
+        pause.target = self
+        menu.addItem(pause)
+        pauseItem = pause
+        addItem("Clear History", action: #selector(clearHistory), key: "", to: menu)
+        addItem("About Pluck", action: #selector(aboutPluck), key: "", to: menu)
+        addItem("Quit Pluck", action: #selector(quit), key: "q", to: menu)
+        statusItem.menu = menu
+    }
+
+    @objc private func aboutPluck() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(nil)
+    }
+
+    private func addItem(_ title: String, action: Selector, key: String, modifiers: NSEvent.ModifierFlags = .command, to menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        item.keyEquivalentModifierMask = modifiers
+        menu.addItem(item)
+    }
+
+    private func registerHotKeys() {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let result = InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
+        guard result == noErr else { showError("Could not install global shortcuts (error \(result)). The menu remains available."); return }
+        let bindings = [(1, kVK_ANSI_C, optionKey), (2, kVK_ANSI_3, cmdKey | shiftKey),
+                        (3, kVK_ANSI_4, cmdKey | shiftKey), (4, kVK_ANSI_V, cmdKey | shiftKey)]
+        var failed = false
+        for (id, key, modifiers) in bindings {
+            var reference: EventHotKeyRef?
+            let error = RegisterEventHotKey(UInt32(key), UInt32(modifiers), EventHotKeyID(signature: hotKeySignature, id: UInt32(id)), GetApplicationEventTarget(), 0, &reference)
+            if error == noErr, let reference { hotKeys.append(reference) } else { failed = true }
+        }
+        if failed { showError("Some global shortcuts could not be registered. They may already be in use; the menu remains available.") }
+    }
+
+    fileprivate func performHotKey(_ id: UInt32) {
+        switch id {
+        case 1: capture(as: .text)
+        case 2: statusItem.button?.performClick(nil)
+        case 3: capture(as: .image)
+        case 4: showHistory()
+        default: break
+        }
+    }
+
+    private enum CaptureKind { case text, table, markdown, image, window, fullScreen, terminal, exactTerminal }
+    @objc private func captureText() { capture(as: .text) }
+    @objc private func captureTable() { capture(as: .table) }
+    @objc private func captureMarkdown() { capture(as: .markdown) }
+    @objc private func captureImage() { capture(as: .image) }
+    @objc private func captureWindow() { capture(as: .window) }
+    @objc private func captureFullScreen() { capture(as: .fullScreen) }
+    @objc private func captureTerminalExactly() { capture(as: .exactTerminal) }
+    @objc private func captureTerminal() { capture(as: .terminal) }
+
+    @objc private func enableOriginalText() {
+        if AXIsProcessTrusted() {
+            let alert = NSAlert()
+            alert.messageText = "Original text access is enabled"
+            alert.informativeText = "Pluck checks for original text whenever you capture a text area."
+            alert.runModal()
+        } else {
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    private func capture(as kind: CaptureKind) {
+        guard !busy else { NSSound.beep(); return }
+        if kind == .exactTerminal && !AXIsProcessTrusted() {
+            enableOriginalText()
+            return
+        }
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+            showError("Screen recording permission is needed to capture the screen. Enable Pluck in System Settings → Privacy & Security → Screen & System Audio Recording.")
+            return
+        }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.performCapture(kind)
+        }
+    }
+
+    private func performCapture(_ kind: CaptureKind) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                let mode: [String]
+                switch kind {
+                case .window: mode = ["-i", "-w"]
+                case .fullScreen: mode = ["-m"]
+                default: mode = ["-i"]
+                }
+                process.arguments = mode + ["-x", "-t", "png", url.path]
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                process.waitUntilExit()
+                // screencapture may return success without creating a file when selection is cancelled.
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.busy = false
+                        if !CGPreflightScreenCaptureAccess() { self?.showError("Screen recording permission is needed to capture the screen. Enable Pluck in System Settings → Privacy & Security → Screen & System Audio Recording.") }
+                    }
+                    return
+                }
+                guard process.terminationStatus == 0 else { throw CaptureError.failed }
+                let item: NSPasteboardItem
+                if kind == .image || kind == .window || kind == .fullScreen {
+                    let data = try Data(contentsOf: url)
+                    item = NSPasteboardItem()
+                    guard item.setData(data, forType: .png) else { throw CaptureError.failed }
+                } else {
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw CaptureError.failed }
+                    item = try textItem(from: image, at: url, kind: kind)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.finishCopy(item)
+                }
+            } catch let error as ExactCopyFailure {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let alert = NSAlert()
+                    alert.messageText = "Exact copy unavailable"
+                    alert.informativeText = error.reason + "\n\nFor exact text, select it in the source app and press ⌘C. Or copy the text recognized from this capture."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Copy Recognized Text")
+                    if alert.runModal() == .alertSecondButtonReturn {
+                        let item = NSPasteboardItem()
+                        item.setString(error.recognized, forType: .string)
+                        self.finishCopy(item)
+                    } else { self.busy = false }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in self?.busy = false; self?.showError("Capture failed: \(error.localizedDescription)") }
+            }
+    }
+
+    private func finishCopy(_ item: NSPasteboardItem) {
+        defer { busy = false }
+        let board = NSPasteboard.general
+        board.clearContents()
+        guard board.writeObjects([item]) else { showError("Could not write the capture to the clipboard."); return }
+        if !historyPaused { store.captureNow() }
+    }
+
+    private struct ExactCopyFailure: Error {
+        let reason: String
+        let recognized: String
+    }
+
+    private func textItem(from image: CGImage, at url: URL, kind: CaptureKind) throws -> NSPasteboardItem {
+        var lineBoxes: [CGRect] = []
+        var wordBoxes: [CGRect] = []
+        let recordLines: ([CGRect]) -> Void = { lineBoxes = $0 }
+        let optical: NSPasteboardItem
+        do {
+            optical = (kind == .terminal || kind == .exactTerminal)
+                ? try recognizeTerminalCapture(image, reportLines: recordLines)
+                : try recognizeCapture(image, asTable: kind == .table || kind == .markdown, reportWords: { wordBoxes = $0 }, reportLines: recordLines)
+        } catch RecognitionError.noText {
+            // Vision may return no observation for a single period or semicolon.
+            guard kind == .text || kind == .terminal || kind == .exactTerminal, AXIsProcessTrusted(),
+                  let rect = captureRectangle(at: url), rect.width <= 120, rect.height <= 40,
+                  let native = nativeTextCapture(in: rect, lineRects: [rect], requireTightRow: true),
+                  let raw = native.string(forType: .string),
+                  isIsolatedSymbolRun(raw), selectionIsUnchanged(image, in: rect) else {
+                throw RecognitionError.noText
+            }
+            return native
+        }
+        let tableRequested = kind == .table || kind == .markdown
+        let textOrTable = tableRequested || kind == .text
+        let opticalText = optical.string(forType: .string) ?? ""
+        if kind == .exactTerminal {
+            func failure(_ reason: String) -> ExactCopyFailure {
+                ExactCopyFailure(reason: reason, recognized: opticalText)
+            }
+            guard AXIsProcessTrusted() else { throw failure("Pluck needs Accessibility access to read original text.") }
+            guard let rect = captureRectangle(at: url) else { throw failure("macOS did not provide the location of this capture.") }
+            let anchors = screenLines(lineBoxes, in: rect)
+            guard let native = nativeTextCapture(in: rect, lineRects: anchors, allowRectangle: true), let value = native.string(forType: .string) else {
+                throw failure("The app did not provide a verifiable text range for this rectangle. Try selecting complete lines inside one text area.")
+            }
+            guard agreesWithCapture(value, opticalText) else {
+                throw failure("The original text and the screenshot reading differed too much to verify this selection.")
+            }
+            if !selectionIsUnchanged(image, in: rect) {
+                // Retry once during the next cursor blink phase, while still requiring
+                // both the same native source and an exact match to the original pixels.
+                Thread.sleep(forTimeInterval: 0.35)
+                guard let retry = nativeTextCapture(in: rect, lineRects: anchors, allowRectangle: true),
+                      retry.string(forType: .string) == value, selectionIsUnchanged(image, in: rect) else {
+                    throw failure("The selected screen region could not be matched to the original screenshot. Try leaving the cursor or live output outside the selection.")
+                }
+                return retry
+            }
+            return native
+        }
+        var table = optical.string(forType: tabularType)
+        var verifiedGrid = false
+        var nativeText: NSPasteboardItem?
+        if AXIsProcessTrusted(), let rect = captureRectangle(at: url) {
+            let anchors = screenLines(lineBoxes, in: rect)
+            if textOrTable, tableRequested || table != nil,
+               let structured = nativeTableTSV(in: rect, lineRects: screenLines(wordBoxes, in: rect)),
+               tableContentMatches(structured, opticalText), selectionIsUnchanged(image, in: rect) {
+                table = structured
+                verifiedGrid = true
+            } else if let native = nativeTextCapture(in: rect, lineRects: anchors),
+                      let value = native.string(forType: .string),
+                      agreesWithCapture(value, opticalText), selectionIsUnchanged(image, in: rect) {
+                nativeText = native
+                if textOrTable, let parsed = terminalTableTSV(value) { table = parsed; verifiedGrid = true }
+            }
+        }
+        if textOrTable {
+            if !verifiedGrid, tableRequested || table != nil, let structured = documentTableTSV(image),
+               tableContentMatches(structured, opticalText) { table = structured }
+            if let table {
+                if kind == .markdown {
+                    guard let value = markdownTable(from: table) else { throw CaptureError.invalidTable }
+                    let item = NSPasteboardItem()
+                    item.setString(value, forType: .string)
+                    return item
+                }
+                return tablePasteItem(tsv: table)
+            }
+        }
+        if let nativeText { return nativeText }
+        return optical
+    }
+
+    private enum CaptureError: LocalizedError {
+        case failed, invalidTable
+        var errorDescription: String? {
+            switch self {
+            case .failed: return "The screen capture could not be read."
+            case .invalidTable: return "Could not convert this selection to a Markdown table."
+            }
+        }
+    }
+
+    @objc private func showHistory() {
+        if historyWindow?.isKeyWindow == true { dismissHistory(); return }
+        let front = NSWorkspace.shared.frontmostApplication
+        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        if historyWindow == nil { createHistoryWindow() }
+        searchField?.stringValue = ""
+        if !historyPaused { store.captureNow() }
+        reloadHistory()
+        NSApp.activate(ignoringOtherApps: true)
+        historyWindow?.title = previousApp?.localizedName.map { "Paste into " + $0 } ?? "Clipboard History"
+        historyWindow?.makeKeyAndOrderFront(nil)
+        if let searchField { historyWindow?.makeFirstResponder(searchField) }
+    }
+
+    private func createHistoryWindow() {
+        let panel = HistoryPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.navigate = { [weak self] offset in
+            guard let self, let table = self.historyTable, !self.shownEntries.isEmpty else { return }
+            let row = min(self.shownEntries.count - 1, max(0, table.selectedRow + offset))
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            table.scrollRowToVisible(row)
+        }
+        panel.choose = { [weak self] paste in
+            if paste { self?.restoreSelectedEntry() } else { self?.copySelectedEntry() }
+        }
+        panel.dismissPicker = { [weak self] in self?.dismissHistory() }
+        panel.title = "Clipboard History"
+        panel.center()
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        let search = NSSearchField(frame: .zero)
+        search.placeholderString = "Search clipboard history"
+        search.delegate = self
+        search.translatesAutoresizingMaskIntoConstraints = false
+        let scroll = NSScrollView(frame: .zero)
+        scroll.hasVerticalScroller = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        let table = NSTableView(frame: .zero)
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("entry"))
+        column.title = "Clipboard entries"
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = 42
+        table.delegate = self
+        table.dataSource = self
+        table.target = self
+        table.doubleAction = #selector(restoreSelectedEntry)
+        scroll.documentView = table
+        let restore = NSButton(title: "Paste", target: self, action: #selector(restoreSelectedEntry))
+        let copy = NSButton(title: "Copy", target: self, action: #selector(copySelectedEntry))
+        restore.keyEquivalent = "\r"
+        copy.keyEquivalent = "\r"
+        copy.keyEquivalentModifierMask = .command
+        copy.toolTip = "Copy without pasting (⌘Return)"
+        copy.translatesAutoresizingMaskIntoConstraints = false
+        restore.translatesAutoresizingMaskIntoConstraints = false
+        let markdown = NSButton(title: "Copy as Markdown", target: self, action: #selector(copySelectedMarkdown))
+        markdown.translatesAutoresizingMaskIntoConstraints = false
+        markdown.isEnabled = false
+        markdownButton = markdown
+        let content = panel.contentView!
+        [search, scroll, restore, copy, markdown].forEach { content.addSubview($0) }
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 14), search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14), search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 10), scroll.leadingAnchor.constraint(equalTo: search.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: search.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: restore.topAnchor, constant: -10),
+            restore.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14), restore.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+            markdown.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14), markdown.centerYAnchor.constraint(equalTo: restore.centerYAnchor), copy.trailingAnchor.constraint(equalTo: restore.leadingAnchor, constant: -8), copy.centerYAnchor.constraint(equalTo: restore.centerYAnchor), markdown.trailingAnchor.constraint(lessThanOrEqualTo: copy.leadingAnchor, constant: -8)
+        ])
+        historyWindow = panel
+        searchField = search
+        historyTable = table
+    }
+
+    private func reloadHistory() {
+        let query = searchField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        shownEntries = store.entries.filter { $0.matches(query) }
+        historyTable?.reloadData()
+        if !shownEntries.isEmpty { historyTable?.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
+        updateMarkdownButton()
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) { updateMarkdownButton() }
+    private func updateMarkdownButton() {
+        let row = historyTable?.selectedRow ?? -1
+        markdownButton?.isEnabled = shownEntries.indices.contains(row) && shownEntries[row].items.count == 1
+            && shownEntries[row].items[0][tabularType.rawValue] != nil
+    }
+
+    @objc private func copySelectedMarkdown() {
+        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row),
+              let bytes = shownEntries[row].items.first?[tabularType.rawValue],
+              let tsv = String(data: bytes, encoding: .utf8), let output = markdownTable(from: tsv) else {
+            showError("This entry could not be converted to a Markdown table.")
+            return
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        guard board.setString(output, forType: .string) else { showError("Could not copy the Markdown table."); return }
+        if !historyPaused { store.captureNow() }
+        historyWindow?.orderOut(nil)
+        previousApp?.activate(options: [])
+    }
+    func controlTextDidChange(_ obj: Notification) { reloadHistory() }
+    func numberOfRows(in tableView: NSTableView) -> Int { shownEntries.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard shownEntries.indices.contains(row) else { return nil }
+        let label = NSTextField(wrappingLabelWithString: shownEntries[row].preview)
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 2
+        label.font = .systemFont(ofSize: 13)
+        return label
+    }
+
+    private func dismissHistory() {
+        historyWindow?.orderOut(nil)
+        previousApp?.activate(options: [])
+    }
+
+    @objc private func copySelectedEntry() {
+        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
+        guard store.restore(shownEntries[row]) else { showError("Could not restore this entry to the clipboard."); return }
+        historyWindow?.orderOut(nil)
+        previousApp?.activate(options: [])
+    }
+
+    @objc private func restoreSelectedEntry() {
+        guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row) else { NSSound.beep(); return }
+        guard store.restore(shownEntries[row]) else { showError("Could not restore this entry to the clipboard."); return }
+        historyWindow?.orderOut(nil)
+        guard let app = previousApp, !app.isTerminated else { showManualPasteMessage(); return }
+        app.activate(options: [])
+        guard AXIsProcessTrusted() else { showManualPasteMessage(); return }
+        let clipboardVersion = NSPasteboard.general.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard NSPasteboard.general.changeCount == clipboardVersion else { return }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+                  let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { self?.showManualPasteMessage(); return }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.postToPid(app.processIdentifier)
+            up.postToPid(app.processIdentifier)
+        }
+    }
+    private func showManualPasteMessage() {
+        let alert = NSAlert()
+        alert.messageText = "Copied to clipboard"
+        alert.informativeText = "Press ⌘V in your app to paste. To paste automatically, allow Pluck in System Settings → Privacy & Security → Accessibility."
+        alert.addButton(withTitle: "OK")
+        if !AXIsProcessTrusted() {
+            alert.addButton(withTitle: "Open Accessibility Settings")
+        }
+        if alert.runModal() == .alertSecondButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    @objc private func toggleHistory() {
+        historyPaused.toggle()
+        UserDefaults.standard.set(historyPaused, forKey: "historyPaused")
+        if historyPaused { store.stop() } else { store.start() }
+        pauseItem?.title = historyPaused ? "Resume History" : "Pause History"
+    }
+    @objc private func clearHistory() { store.clear(); reloadHistory() }
+    @objc private func quit() { NSApp.terminate(nil) }
+    private func showError(_ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Pluck"
+        alert.informativeText = message
+        alert.runModal()
+    }
+}
