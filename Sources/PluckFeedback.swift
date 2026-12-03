@@ -286,6 +286,9 @@ final class GeneralSettings {
         static let playSound = "playSound"
         static let fixTerminalCopies = "fixTerminalCopies"
         static let exactTextSwitches = "exactTextSwitches"
+        static let keepAccuracyLog = "keepAccuracyLog"
+        static let accuracyLogDays = "accuracyLogDays"
+        static let accuracyLogMB = "accuracyLogMB"
     }
 
     static let standard = GeneralSettings()
@@ -312,6 +315,24 @@ final class GeneralSettings {
     var exactTextSwitches: Bool {
         get { defaults.object(forKey: Key.exactTextSwitches) == nil ? true : defaults.bool(forKey: Key.exactTextSwitches) }
         set { defaults.set(newValue, forKey: Key.exactTextSwitches) }
+    }
+
+    /// Each ⌥C's capture and readings kept in a local folder (AccuracyLog). Off unless turned on.
+    var keepAccuracyLog: Bool {
+        get { defaults.bool(forKey: Key.keepAccuracyLog) }
+        set { defaults.set(newValue, forKey: Key.keepAccuracyLog) }
+    }
+
+    /// How long the accuracy log keeps captures, in days (today counts as one). 14 unless set.
+    var accuracyLogDays: Int {
+        get { defaults.integer(forKey: Key.accuracyLogDays) > 0 ? defaults.integer(forKey: Key.accuracyLogDays) : 14 }
+        set { defaults.set(newValue, forKey: Key.accuracyLogDays) }
+    }
+
+    /// The most space the accuracy log takes, in MB; the oldest captures go first. 200 unless set.
+    var accuracyLogMB: Int {
+        get { defaults.integer(forKey: Key.accuracyLogMB) > 0 ? defaults.integer(forKey: Key.accuracyLogMB) : 200 }
+        set { defaults.set(newValue, forKey: Key.accuracyLogMB) }
     }
 
     /// A soft sound on a successful capture. Off unless turned on.
