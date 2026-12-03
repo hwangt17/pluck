@@ -29,9 +29,10 @@ final class HistorySettings {
         set { defaults.set(newValue, forKey: Key.historyPaused) }
     }
 
-    /// Entries older than this are removed. 0 keeps them forever.
+    /// Entries older than this are removed. 0 (the default) keeps them forever, so a
+    /// first launch or an upgrade never deletes history the user already has.
     var keepDays: Int {
-        get { (defaults.object(forKey: Key.keepDays) as? NSNumber)?.intValue ?? 30 }
+        get { (defaults.object(forKey: Key.keepDays) as? NSNumber)?.intValue ?? 0 }
         set { defaults.set(max(0, newValue), forKey: Key.keepDays) }
     }
 

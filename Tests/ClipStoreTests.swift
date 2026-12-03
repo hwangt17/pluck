@@ -121,6 +121,18 @@ private final class TIFFPromise: NSObject, NSPasteboardItemDataProvider {
             check(reopened.entries.count == 32, "reloaded index has 32 entries, got \(reopened.entries.count)")
         }
 
+        try test("keepDays defaults to 0 so old history survives an upgrade") { f in
+            check(f.settings.keepDays == 0, "default keepDays is 0, got \(f.settings.keepDays)")
+            let store = f.makeStore()
+            f.copyText("from last year")
+            store.captureNow()
+            f.clock += 400 * 86_400
+            store.applyLimits()
+            store.flush()
+            let reopened = f.makeStore()
+            check(store.entries.count == 1 && reopened.entries.count == 1, "nothing removed by age by default")
+        }
+
         try test("age limit removes old entries; 0 keeps forever") { f in
             f.settings.keepDays = 30
             let store = f.makeStore()
