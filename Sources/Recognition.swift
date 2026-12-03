@@ -199,16 +199,23 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
         }
     }
     var lines = try assembleLines(readings.filter { !isVertical($0, in: image) })
-    verifyPunctuation(&lines, in: image)
+    // One grayscale copy serves both glyph checks, made only when one needs it.
+    var cached: GrayRaster??
+    let raster = { () -> GrayRaster? in
+        if cached == nil { cached = .some(GrayRaster(image)) }
+        return cached!
+    }
+    verifyPunctuation(&lines, in: image, raster: raster)
+    verifyZeros(&lines, in: image, code: !languageCorrection, raster: raster)
     return lines
 }
 
 // Checks each recognized `. , : ; • ·` (and an `i` that may be `;`) against the
 // ink at its estimated position, then applies the safe text rules.
-private func verifyPunctuation(_ lines: inout [OCRLine], in image: CGImage) {
+private func verifyPunctuation(_ lines: inout [OCRLine], in image: CGImage, raster makeRaster: () -> GrayRaster?) {
     let targets = checkedPunctuation.union(["i"])
     if lines.contains(where: { $0.words.contains { $0.text.contains(where: targets.contains) } }),
-       let raster = GrayRaster(image) {
+       let raster = makeRaster() {
         let monospaced = isMonospaced(lines)
         let width = CGFloat(image.width), height = CGFloat(image.height)
         for lineIndex in lines.indices {
@@ -246,6 +253,83 @@ private func verifyPunctuation(_ lines: inout [OCRLine], in image: CGImage) {
     for lineIndex in lines.indices {
         for wordIndex in lines[lineIndex].words.indices {
             lines[lineIndex].words[wordIndex].text = correctPunctuationText(lines[lineIndex].words[wordIndex].text)
+        }
+    }
+}
+
+// Checks zero-like characters against their glyphs (see Zeros.swift). `code`:
+// the capture was read as code or terminal text, so every line is a candidate;
+// otherwise only words containing a digit are.
+private func verifyZeros(_ lines: inout [OCRLine], in image: CGImage, code: Bool, raster makeRaster: () -> GrayRaster?) {
+    func candidate(_ word: OCRWord) -> Bool {
+        word.text.contains(where: zeroCandidates.contains) && (code || word.text.contains { $0.isASCII && $0.isNumber })
+    }
+    guard code || lines.contains(where: { $0.words.contains(where: candidate) }), let raster = makeRaster() else { return }
+    let monospaced = code || isMonospaced(lines)
+    let width = CGFloat(image.width), height = CGFloat(image.height)
+    var shapes: [[[ZeroShape?]]] = lines.map { $0.words.map { Array(repeating: nil, count: $0.text.count) } }
+    var readZeros: [ZeroShape?] = []
+    var smallGlyphs = false
+    for lineIndex in lines.indices {
+        let line = lines[lineIndex]
+        guard line.words.contains(where: candidate) else { continue }
+        let box = line.box
+        let band = CGRect(x: box.minX * width - 2, y: (1 - box.maxY - box.height * 0.3) * height,
+                          width: box.width * width + 4, height: box.height * height * 1.6)
+        let ink = LineInk(raster.components(in: band))
+        let digitHeight = ink?.letterHeight
+        let heights = ink?.components.map(\.height).filter { $0 >= 3 }.sorted() ?? []
+        let xHeight = heights.isEmpty ? nil : Double(heights[heights.count / 2])
+        for (wordIndex, word) in line.words.enumerated() where candidate(word) {
+            let characters = Array(word.text)
+            let advances = characters.map { monospaced ? 1 : proportionalAdvances[$0] ?? (isHangul($0) ? 90 : 55) }
+            let total = advances.reduce(0, +)
+            let left = Double(word.box.minX * width), span = Double(word.box.width * width)
+            var offset = 0.0
+            for index in characters.indices {
+                defer { offset += advances[index] }
+                guard zeroCandidates.contains(characters[index]) else { continue }
+                let cell = advances[index] / total * span
+                let center = left + (offset + advances[index] / 2) / total * span
+                let rect = CGRect(x: center - cell * 0.8, y: band.minY, width: cell * 1.6, height: band.height)
+                guard let glyph = raster.glyph(in: rect, centerX: center) else { continue }
+                let lineHeight = digitHeight ?? Double(glyph.height)
+                shapes[lineIndex][wordIndex][index] = glyph.shape(digitHeight: lineHeight, xHeight: xHeight, baseline: ink?.baseline)
+                if characters[index] == "0" || characters[index] == "Ø" {
+                    if lineHeight >= 12 { readZeros.append(shapes[lineIndex][wordIndex][index]) } else { smallGlyphs = true }
+                }
+            }
+        }
+    }
+    // The font marks its zeros when most zeros show the mark (the rest are often
+    // O read as 0), and a missing mark proves an O only in glyphs big enough to show one.
+    let marked = readZeros.filter { $0 == .markedZero }.count, rings = readZeros.filter { $0 == .ring }.count
+    let zerosMarked = !smallGlyphs && marked >= 3 && marked > rings
+    for lineIndex in lines.indices {
+        for wordIndex in lines[lineIndex].words.indices {
+            let word = lines[lineIndex].words[wordIndex].text
+            guard word.contains(where: zeroCandidates.contains) else { continue }
+            lines[lineIndex].words[wordIndex].text = resolveZeros(word, shapes: shapes[lineIndex][wordIndex], code: code, zerosMarked: zerosMarked)
+        }
+    }
+    // Vision drops a lone zero after a word (`return 0` read as `return`). In
+    // code, a marked zero one space after the last word is added back.
+    if code {
+        for lineIndex in lines.indices {
+            guard let last = lines[lineIndex].words.last, !last.text.isEmpty else { continue }
+            let cell = Double(last.box.width * width) / Double(last.text.count)
+            let box = lines[lineIndex].box
+            let band = CGRect(x: 0, y: (1 - box.maxY - box.height * 0.3) * height, width: width, height: box.height * height * 1.6)
+            let center = Double(last.box.maxX * width) + cell * 1.5
+            guard center + cell < Double(width) else { continue }
+            let rect = CGRect(x: center - cell * 0.8, y: band.minY, width: cell * 1.6, height: band.height)
+            let digitHeight = LineInk(raster.components(in: band.intersection(CGRect(x: Double(box.minX * width) - 2, y: band.minY, width: Double(box.width * width) + cell * 3, height: band.height))))?.letterHeight
+            guard let glyph = raster.glyph(in: rect, centerX: center), Double(glyph.minX) > Double(last.box.maxX * width) + cell * 0.4,
+                  glyph.shape(digitHeight: max(digitHeight ?? 0, Double(glyph.height))) == .markedZero else { continue }
+            let found = CGRect(x: CGFloat(glyph.minX) / width, y: 1 - CGFloat(glyph.maxY + 1) / height,
+                               width: CGFloat(glyph.width) / width, height: CGFloat(glyph.height) / height)
+            lines[lineIndex].words.append(OCRWord(text: "0", box: found))
+            lines[lineIndex].box = lines[lineIndex].box.union(found)
         }
     }
 }
