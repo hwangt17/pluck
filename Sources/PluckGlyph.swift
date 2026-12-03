@@ -60,11 +60,18 @@ struct GlyphFrame: Equatable {
 enum PluckGlyph {
     static let size: CGFloat = 18
 
-    /// The status item image: a template, drawn again for each representation (1× and 2×).
+    /// The status item image: a template, drawn again for each representation (1× and 2×). On a 1×
+    /// display it uses `drawPixels`, the same hen on whole pixels, so the lenses don't blur into grey.
     static func image(_ frame: GlyphFrame) -> NSImage {
         let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
             guard let cg = NSGraphicsContext.current?.cgContext else { return false }
-            draw(frame, in: cg)
+            // Drawn once per representation, so this is the real scale (1 or 2). Only here: GlyphView
+            // draws `draw` under a canvas scale that says nothing about the display.
+            if cg.userSpaceToDeviceSpaceTransform.a < 1.5 {
+                drawPixels(frame, in: cg)
+            } else {
+                draw(frame, in: cg)
+            }
             return true
         }
         image.isTemplate = true
@@ -158,6 +165,71 @@ enum PluckGlyph {
             cg.addPath(circle(15.2, 4.1, 0.45))
             cg.fillPath()
             cg.restoreGState()
+        }
+    }
+
+    /// The 1× hen: the same parts as `draw`, moved onto whole pixels (18 × 18, SVG units, y down).
+    /// Face 14 × 12 at x 2…16, y 5…17; lenses 7 px with 5 px holes, so each ring is one clean pixel;
+    /// pupils 2 × 2; a 2 × 2 beak; comb spikes 2 px wide with 1 px gaps. Everything is centred on x 9.
+    static func drawPixels(_ frame: GlyphFrame, in cg: CGContext, color: CGColor = NSColor.black.cgColor) {
+        cg.saveGState()
+        defer { cg.restoreGState() }
+        cg.translateBy(x: 0, y: size)
+        cg.scaleBy(x: 1, y: -1)
+        cg.setFillColor(color)
+        cg.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer { cg.endTransparencyLayer() }
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x, y: y, width: w, height: h) }
+        func clear(_ draw: () -> Void) {
+            cg.saveGState()
+            cg.setBlendMode(.destinationOut)
+            draw()
+            cg.restoreGState()
+        }
+
+        let state = frame.state == .alert ? GlyphState.idle : frame.state
+        // A whole-pixel peck: one pixel right and down at the bottom of the nod.
+        let nod: CGFloat = frame.peck > 0.5 ? 1 : 0
+        cg.saveGState()
+        cg.translateBy(x: nod, y: nod)
+        // Comb: the middle spike is taller; the outer two lean out by half a spike at the top.
+        cg.fill([rect(8, 1, 2, 4), rect(5, 2, 2, 3), rect(5, 1, 1, 1), rect(11, 2, 2, 3), rect(12, 1, 1, 1)])
+        cg.addPath(CGPath(roundedRect: rect(2, 5, 14, 12), cornerWidth: 3, cornerHeight: 3, transform: nil))
+        cg.fillPath()
+        clear {
+            // Lens holes (5 px circles in 7 px lenses), then the beak, read dots or slip.
+            cg.addEllipse(in: rect(3, 8, 5, 5))
+            cg.addEllipse(in: rect(10, 8, 5, 5))
+            cg.fillPath()
+            switch state {
+            case .read:
+                for (index, x) in [CGFloat(6), 8, 10].enumerated() {
+                    let alpha = index < frame.dots.count ? frame.dots[index] : 1
+                    cg.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
+                    cg.fill(rect(x, 14, 1, 1))
+                }
+            case .plucked:
+                cg.fill(rect(7, 14, 4, 2))
+            default:
+                cg.fill(rect(8, 14, 2, 2))
+            }
+        }
+        cg.setFillColor(color)
+        switch state {
+        case .paused:
+            cg.fill([rect(4, 10, 3, 1), rect(11, 10, 3, 1)])
+        case .aim:
+            cg.fill([rect(5, 10, 2, 2), rect(12, 10, 2, 2)])
+        default:
+            cg.fill([rect(5, 9, 2, 2), rect(12, 10, 2, 2)])
+        }
+        cg.restoreGState()
+
+        if frame.state == .alert {
+            // A 5 px badge top right with a one-pixel clear ring and an "!" cut out of it.
+            clear { cg.fillEllipse(in: rect(12, -1, 7, 7)) }
+            cg.fillEllipse(in: rect(13, 0, 5, 5))
+            clear { cg.fill([rect(15, 1, 1, 2), rect(15, 4, 1, 1)]) }
         }
     }
 
