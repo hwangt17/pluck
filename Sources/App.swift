@@ -77,7 +77,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
                 exit(0)
             }
         }
-        migrateLegacyHistoryFolder(in: AppFolders.applicationSupport)
+        if case .failed(let reason) = migrateLegacyHistoryFolder(in: AppFolders.applicationSupport) {
+            // Pluck starts with an empty history and won't retry (the new folder now exists), so say where the old one is.
+            let old = AppFolders.applicationSupport.appendingPathComponent(AppFolders.legacyFolderName).path
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Clipboard history wasn't moved"
+            alert.informativeText = "Pluck couldn't move your earlier clipboard history (\(reason)). It's still in \(old); nothing was deleted. Pluck starts with a new history."
+            alert.runModal()
+        }
         migrateLegacyDefaults(from: UserDefaults.standard.persistentDomain(forName: AppFolders.legacyBundleID), to: .standard)
     }
 

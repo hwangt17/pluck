@@ -67,13 +67,13 @@ private func makeLegacyFolder(in base: URL) throws -> (folder: URL, blob: Data) 
             let settings = HistorySettings(defaults: UserDefaults(suiteName: suite)!)
             let board = NSPasteboard(name: .init("AppFoldersTests-" + UUID().uuidString))
             defer { board.releaseGlobally() }
-            let writer = ClipStore(board: board, directory: old, settings: settings)
+            let writer = ClipStore(board: board, directory: old, settings: settings, frontmostBundleID: { nil })
             board.clearContents()
             board.setString("kept across the rename", forType: .string)
             writer.captureNow()
             writer.flush()
             _ = migrateLegacyHistoryFolder(in: base, now: day)
-            let reader = ClipStore(board: board, directory: base.appendingPathComponent("Pluck"), settings: settings)
+            let reader = ClipStore(board: board, directory: base.appendingPathComponent("Pluck"), settings: settings, frontmostBundleID: { nil })
             check(reader.entries.map(\.preview) == ["kept across the rename"], "entries: \(reader.entries.map(\.preview))")
         }
 
