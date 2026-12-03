@@ -548,14 +548,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case failed(Error)
     }
 
-    /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does. `stage` reports
-    /// progress (from this thread).
     /// One capture for the accuracy log, written after the copy.
     private struct PendingLog {
         let record: AccuracyRecord
         let png: Data?
     }
 
+    /// Runs off the main thread. Never touches the UI or `busy`; `finishCapture` does. `stage` reports
+    /// progress (from this thread). `logging`: keep what the accuracy log needs (⌥C with the log on).
     private func performCapture(_ kind: CaptureKind, region: CGRect?, app: String?, logging: Bool = false,
                                 stage: (CaptureStage) -> Void) -> CaptureOutcome {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-\(UUID().uuidString).png")
