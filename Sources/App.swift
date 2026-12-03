@@ -3,18 +3,6 @@ import Carbon
 import ApplicationServices
 import ImageIO
 
-private let hotKeySignature: OSType = 0x53435059 // SCPY
-
-private func hotKeyHandler(_ nextHandler: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
-    guard let event, let userData else { return OSStatus(eventNotHandledErr) }
-    var identifier = EventHotKeyID()
-    let result = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier)
-    guard result == noErr, identifier.signature == hotKeySignature else { return OSStatus(eventNotHandledErr) }
-    let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
-    DispatchQueue.main.async { delegate.performHotKey(identifier.id) }
-    return noErr
-}
-
 private final class HistoryPanel: NSPanel {
     var navigate: ((Int) -> Void)?
     var choose: ((_ paste: Bool) -> Void)?
@@ -92,8 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
     }
     private var pauseItem: NSMenuItem?
     private var statusItem: NSStatusItem!
-    private var hotKeys: [EventHotKeyRef] = []
-    private var eventHandler: EventHandlerRef?
+    private let shortcuts = ShortcutSettings.standard
+    private lazy var hotKeyCenter = HotKeyCenter(registrar: CarbonHotKeyRegistrar { [weak self] action in self?.perform(action) })
+    private var actionItems: [ShortcutAction: NSMenuItem] = [:]
     private var busy = false
     private var previousApp: NSRunningApplication?
     private var historyWindow: NSPanel?
@@ -107,13 +96,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         if !historyPaused { store.start() }
         setupMenu()
         registerHotKeys()
+        NotificationCenter.default.addObserver(forName: .pluckShortcutsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.registerHotKeys()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         store.stop()
         store.flush()
-        for hotKey in hotKeys { UnregisterEventHotKey(hotKey) }
-        if let eventHandler { RemoveEventHandler(eventHandler) }
+        hotKeyCenter.unregisterAll()
     }
 
     private func setupMenu() {
@@ -121,16 +112,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         statusItem.button?.image = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Pluck")
         statusItem.button?.toolTip = "Pluck"
         let menu = NSMenu()
-        addItem("Copy Text or Table", action: #selector(captureText), key: "c", modifiers: .option, to: menu)
-        addItem("Capture Table", action: #selector(captureTable), key: "", to: menu)
-        addItem("Copy Table as Markdown", action: #selector(captureMarkdown), key: "", to: menu)
-        addItem("Capture Image", action: #selector(captureImage), key: "4", modifiers: [.command, .shift], to: menu)
-        addItem("Capture Window", action: #selector(captureWindow), key: "", to: menu)
-        addItem("Capture Full Screen", action: #selector(captureFullScreen), key: "", to: menu)
-        addItem("Copy Terminal Area Exactly", action: #selector(captureTerminalExactly), key: "", to: menu)
+        addItem("Copy Text or Table", action: #selector(captureText), for: .copyText, to: menu)
+        addItem("Capture Table", action: #selector(captureTable), for: .captureTable, to: menu)
+        addItem("Copy Table as Markdown", action: #selector(captureMarkdown), for: .copyTableMarkdown, to: menu)
+        addItem("Capture Image", action: #selector(captureImage), for: .captureImageArea, to: menu)
+        addItem("Capture Window", action: #selector(captureWindow), for: .captureWindow, to: menu)
+        addItem("Capture Full Screen", action: #selector(captureFullScreen), for: .captureFullScreen, to: menu)
+        addItem("Copy Terminal Area Exactly", action: #selector(captureTerminalExactly), for: .copyTerminal, to: menu)
         addItem("Copy Terminal Area", action: #selector(captureTerminal), key: "", to: menu)
         menu.addItem(.separator())
-        addItem("Clipboard History…", action: #selector(showHistory), key: "v", modifiers: [.command, .shift], to: menu)
+        addItem("Clipboard History…", action: #selector(showHistory), for: .openHistory, to: menu)
         addItem("Enable Original Text Access…", action: #selector(enableOriginalText), key: "", to: menu)
         let hint = NSMenuItem(title: "For selected terminal text, use ⌘C for exact text", action: nil, keyEquivalent: "")
         hint.isEnabled = false
@@ -158,28 +149,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         menu.addItem(item)
     }
 
-    private func registerHotKeys() {
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let result = InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
-        guard result == noErr else { showError("Could not install global shortcuts (error \(result)). The menu remains available."); return }
-        let bindings = [(1, kVK_ANSI_C, optionKey), (2, kVK_ANSI_3, cmdKey | shiftKey),
-                        (3, kVK_ANSI_4, cmdKey | shiftKey), (4, kVK_ANSI_V, cmdKey | shiftKey)]
-        var failed = false
-        for (id, key, modifiers) in bindings {
-            var reference: EventHotKeyRef?
-            let error = RegisterEventHotKey(UInt32(key), UInt32(modifiers), EventHotKeyID(signature: hotKeySignature, id: UInt32(id)), GetApplicationEventTarget(), 0, &reference)
-            if error == noErr, let reference { hotKeys.append(reference) } else { failed = true }
-        }
-        if failed { showError("Some global shortcuts could not be registered. They may already be in use; the menu remains available.") }
+    /// A menu item for an action that can have a global shortcut; shows the current one.
+    private func addItem(_ title: String, action: Selector, for shortcut: ShortcutAction, to menu: NSMenu) {
+        addItem(title, action: action, key: "", modifiers: [], to: menu)
+        actionItems[shortcut] = menu.items.last
     }
 
-    fileprivate func performHotKey(_ id: UInt32) {
-        switch id {
-        case 1: capture(as: .text)
-        case 2: statusItem.button?.performClick(nil)
-        case 3: capture(as: .image)
-        case 4: showHistory()
-        default: break
+    /// Registers the chosen shortcuts (re-registering only changed ones) and updates the menu.
+    private func registerHotKeys() {
+        let wanted = shortcuts.all
+        let failed = hotKeyCenter.apply(wanted)
+        for (action, item) in actionItems {
+            let combo = failed.contains(action) ? nil : wanted[action]
+            item.keyEquivalent = combo?.menuKeyEquivalent ?? ""
+            item.keyEquivalentModifierMask = combo?.menuModifiers ?? []
+        }
+        if !failed.isEmpty {
+            let names = failed.compactMap { wanted[$0]?.display }.joined(separator: ", ")
+            showError("Pluck could not register \(names). The menu still works.")
+        }
+    }
+
+    private func perform(_ action: ShortcutAction) {
+        switch action {
+        case .copyText: capture(as: .text)
+        case .captureTable: capture(as: .table)
+        case .copyTableMarkdown: capture(as: .markdown)
+        case .copyTerminal: capture(as: .exactTerminal)
+        case .captureImageArea: capture(as: .image)
+        case .captureWindow: capture(as: .window)
+        case .captureFullScreen: capture(as: .fullScreen)
+        case .openHistory: showHistory()
         }
     }
 
