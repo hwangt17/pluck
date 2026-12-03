@@ -115,12 +115,15 @@ func agreesWithCapture(_ original: String, _ optical: String) -> Bool {
 // AX reads the live app after the drag has finished. Only accept its corrections
 // while the same pixels are still visible at the original coordinates.
 func selectionIsUnchanged(_ original: CGImage, in rect: CGRect) -> Bool {
-    guard rect == rect.integral, original.width <= 8_000_000 / max(1, original.height) else { return false }
+    // A Retina selection can sit on half points; screencapture -R takes whole points, so
+    // capture the enclosing whole-point rectangle and compare the original's part of it.
+    let outer = rect.integral
+    guard !outer.isEmpty, original.width <= 8_000_000 / max(1, original.height) else { return false }
     let target = FileManager.default.temporaryDirectory.appendingPathComponent("Pluck-check-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(at: target) }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    let region = [rect.minX, rect.minY, rect.width, rect.height].map { String(Int($0)) }.joined(separator: ",")
+    let region = [outer.minX, outer.minY, outer.width, outer.height].map { String(Int($0)) }.joined(separator: ",")
     process.arguments = ["-x", "-R" + region, "-t", "png", target.path]
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
@@ -128,8 +131,36 @@ func selectionIsUnchanged(_ original: CGImage, in rect: CGRect) -> Bool {
     process.waitUntilExit()
     guard process.terminationStatus == 0,
           let source = CGImageSourceCreateWithURL(target as CFURL, nil),
-          let current = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return false }
-    return samePixels(original, current)
+          let current = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let crop = pixelCrop(of: rect, in: outer, capturedPixels: CGSize(width: current.width, height: current.height),
+                               originalPixels: CGSize(width: original.width, height: original.height)),
+          let part = current.cropping(to: crop) else { return false }
+    return samePixels(original, part)
+}
+
+/// Where a selection's pixels sit inside a capture of `outer` (its whole-point enclosure), in the
+/// capture's top-left pixel space. Nil when the scales don't line up, e.g. across two displays.
+func pixelCrop(of selection: CGRect, in outer: CGRect, capturedPixels: CGSize, originalPixels: CGSize) -> CGRect? {
+    guard outer.width > 0, outer.height > 0, selection.width > 0, outer.contains(selection) else { return nil }
+    let scale = capturedPixels.width / outer.width
+    guard scale > 0, abs(capturedPixels.height / outer.height - scale) < 0.01 else { return nil }
+    let crop = CGRect(x: ((selection.minX - outer.minX) * scale).rounded(), y: ((selection.minY - outer.minY) * scale).rounded(),
+                      width: originalPixels.width, height: originalPixels.height)
+    guard crop.maxX <= capturedPixels.width, crop.maxY <= capturedPixels.height,
+          abs(selection.width * scale - originalPixels.width) <= 1, abs(selection.height * scale - originalPixels.height) <= 1
+    else { return nil }
+    return crop
+}
+
+/// The frame of the display containing `point` (both in AppKit's bottom-left global coordinates),
+/// converted to the top-left global points screencapture -R expects. `screenFrames[0]` is the main display.
+func screenCaptureRect(containing point: CGPoint, screenFrames: [CGRect]) -> CGRect? {
+    guard let main = screenFrames.first else { return nil }
+    // A pointer on a display's top or right edge isn't inside its frame by contains(), so also allow the closed edges.
+    guard let frame = screenFrames.first(where: { $0.contains(point) })
+        ?? screenFrames.first(where: { point.x >= $0.minX && point.x <= $0.maxX && point.y >= $0.minY && point.y <= $0.maxY })
+    else { return nil }
+    return CGRect(x: frame.minX, y: main.maxY - frame.maxY, width: frame.width, height: frame.height)
 }
 
 func samePixels(_ left: CGImage, _ right: CGImage) -> Bool {

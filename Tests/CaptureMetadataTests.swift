@@ -40,6 +40,36 @@ enum CaptureMetadataTests {
         ctx.setFillColor(CGColor.white)
         ctx.fill(CGRect(x: 2, y: 2, width: 1, height: 1))
         precondition(!samePixels(old, ctx.makeImage()!))
+        // A half-point Retina selection is compared inside its whole-point enclosure.
+        let half = CGRect(x: 100.5, y: 40.5, width: 50, height: 20.5)
+        precondition(half.integral == CGRect(x: 100, y: 40, width: 51, height: 21))
+        let crop = pixelCrop(of: half, in: half.integral, capturedPixels: CGSize(width: 102, height: 42), originalPixels: CGSize(width: 100, height: 41))
+        precondition(crop == CGRect(x: 1, y: 1, width: 100, height: 41), "crop \(String(describing: crop))")
+        let whole = CGRect(x: 10, y: 10, width: 30, height: 20)
+        precondition(pixelCrop(of: whole, in: whole, capturedPixels: CGSize(width: 60, height: 40), originalPixels: CGSize(width: 60, height: 40))
+                     == CGRect(x: 0, y: 0, width: 60, height: 40))
+        // Different scales (selection on a 2x display, recapture at 1x) never compare.
+        precondition(pixelCrop(of: whole, in: whole, capturedPixels: CGSize(width: 30, height: 20), originalPixels: CGSize(width: 60, height: 40)) == nil)
+        let image = CGContext(data: nil, width: 102, height: 42, bitsPerComponent: 8, bytesPerRow: 408, space: color,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        image.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        image.fill(CGRect(x: 1, y: 0, width: 100, height: 41)) // bottom-left origin: rows 1...41 from the top
+        let captured = image.makeImage()!
+        let part = captured.cropping(to: crop!)!
+        let expected = CGContext(data: nil, width: 100, height: 41, bitsPerComponent: 8, bytesPerRow: 400, space: color,
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        expected.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        expected.fill(CGRect(x: 0, y: 0, width: 100, height: 41))
+        precondition(samePixels(expected.makeImage()!, part), "cropped part matches the original selection")
+
+        // Full-screen capture uses the display under the pointer, in top-left global points.
+        let mainScreen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let leftAbove = CGRect(x: -1920, y: 982 - 300, width: 1920, height: 1080) // left of the main display, its bottom 682 pt up
+        precondition(screenCaptureRect(containing: CGPoint(x: 700, y: 500), screenFrames: [mainScreen, leftAbove]) == CGRect(x: 0, y: 0, width: 1512, height: 982))
+        precondition(screenCaptureRect(containing: CGPoint(x: -100, y: 1500), screenFrames: [mainScreen, leftAbove])
+                     == CGRect(x: -1920, y: 982 - (682 + 1080), width: 1920, height: 1080))
+        precondition(screenCaptureRect(containing: CGPoint(x: 1512, y: 982), screenFrames: [mainScreen]) == mainScreen, "top-right corner counts")
+        precondition(screenCaptureRect(containing: CGPoint(x: 5000, y: 0), screenFrames: [mainScreen]) == nil)
         print("Coordinate conversion and source-text validation passed")
     }
 }
