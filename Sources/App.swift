@@ -46,8 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         withExtendedLifetime(delegate) { application.run() }
     }
 
-    private let store = ClipStore()
-    private var historyPaused = UserDefaults.standard.bool(forKey: "historyPaused")
+    private let settings = HistorySettings.standard
+    private let store = ClipStore(settings: .standard)
+    private var historyPaused: Bool {
+        get { settings.historyPaused }
+        set { settings.historyPaused = newValue }
+    }
     private var pauseItem: NSMenuItem?
     private var statusItem: NSStatusItem!
     private var hotKeys: [EventHotKeyRef] = []
@@ -69,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
 
     func applicationWillTerminate(_ notification: Notification) {
         store.stop()
+        store.flush()
         for hotKey in hotKeys { UnregisterEventHotKey(hotKey) }
         if let eventHandler { RemoveEventHandler(eventHandler) }
     }
@@ -350,6 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
         if historyWindow == nil { createHistoryWindow() }
         searchField?.stringValue = ""
         if !historyPaused { store.captureNow() }
+        store.applyLimits()
         reloadHistory()
         NSApp.activate(ignoringOtherApps: true)
         historyWindow?.title = previousApp?.localizedName.map { "Paste into " + $0 } ?? "Clipboard History"
@@ -418,7 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
 
     private func reloadHistory() {
         let query = searchField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        shownEntries = store.entries.filter { $0.matches(query) }
+        shownEntries = store.search(query)
         historyTable?.reloadData()
         if !shownEntries.isEmpty { historyTable?.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
         updateMarkdownButton()
@@ -426,13 +432,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
     func tableViewSelectionDidChange(_ notification: Notification) { updateMarkdownButton() }
     private func updateMarkdownButton() {
         let row = historyTable?.selectedRow ?? -1
-        markdownButton?.isEnabled = shownEntries.indices.contains(row) && shownEntries[row].items.count == 1
-            && shownEntries[row].items[0][tabularType.rawValue] != nil
+        markdownButton?.isEnabled = shownEntries.indices.contains(row) && shownEntries[row].isTable
     }
 
     @objc private func copySelectedMarkdown() {
         guard let row = historyTable?.selectedRow, shownEntries.indices.contains(row),
-              let bytes = shownEntries[row].items.first?[tabularType.rawValue],
+              let bytes = store.items(for: shownEntries[row])?.first?[tabularType.rawValue],
               let tsv = String(data: bytes, encoding: .utf8), let output = markdownTable(from: tsv) else {
             showError("This entry could not be converted to a Markdown table.")
             return
@@ -448,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSSearchFieldDelegate,
     func numberOfRows(in tableView: NSTableView) -> Int { shownEntries.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard shownEntries.indices.contains(row) else { return nil }
-        let label = NSTextField(wrappingLabelWithString: shownEntries[row].preview)
+        let label = NSTextField(wrappingLabelWithString: shownEntries[row].title)
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 2
         label.font = .systemFont(ofSize: 13)
