@@ -12,9 +12,9 @@ import Foundation
 /// What fixing a copy did.
 struct FormatFix: Equatable {
     var text: String
-    /// "Joined 6 wrapped lines", "table", "Claude Code marks"…
+    /// "Joined 6 wrapped lines", "Table as Markdown", "Claude Code marks removed"…
     var changes: [String]
-    /// One line for the pop-up: "Joined 6 wrapped lines · table".
+    /// One line for History: "Joined 6 wrapped lines · Table as Markdown".
     var summary: String { changes.joined(separator: " · ") }
 }
 
@@ -176,8 +176,8 @@ private struct Fixer {
         if ink { output = removeMargin(output) }
         let joined = charJoins + wordJoins
         if joined > 0 { changes.append(joined == 1 ? "Joined 1 wrapped line" : "Joined \(joined) wrapped lines") }
-        if tables > 0 { changes.append(tables == 1 ? "table" : "\(tables) tables") }
-        if chrome { changes.append("Claude Code marks") }
+        if tables > 0 { changes.append(tables == 1 ? "Table as Markdown" : "\(tables) tables as Markdown") }
+        if chrome { changes.append("Claude Code marks removed") }
         if changes.isEmpty, ink { changes.append("Margin removed") }
         return (output.joined(separator: "\n"), changes)
     }

@@ -111,7 +111,7 @@ private func score(_ set: [Fixture], label: String, modes: [Mode] = Mode.allCase
         let table = "  ┌──────┬───────┐\n  │ Name │ Value │\n  ├──────┼───────┤\n  │ foo  │ 1     │\n  ├──────┼───────┤\n  │ bar  │ 2     │\n  └──────┴───────┘"
         let converted = CopyFormat.fix(table)
         check(converted?.text == "| Name | Value |\n| --- | --- |\n| foo | 1 |\n| bar | 2 |", "box table → Markdown (its margin goes too): \(converted?.text ?? "nil")")
-        check(converted?.changes == ["table"], "the change says table: \(converted?.changes ?? [])")
+        check(converted?.changes == ["Table as Markdown"], "the change says table: \(converted?.changes ?? [])")
         let wrappedCell = "┌──────┬─────────────┐\n│ Name │ Note        │\n├──────┼─────────────┤\n│ foo  │ first half  │\n│      │ second half │\n├──────┼─────────────┤\n│ bar  │ two         │\n└──────┴─────────────┘"
         check(CopyFormat.fix(wrappedCell)?.text == "| Name | Note |\n| --- | --- |\n| foo | first half second half |\n| bar | two |", "a cell wrapped over two lines is one cell")
         let pipe = "┌───┬─────┐\n│ a │ b|c │\n├───┼─────┤\n│ 1 │ 2   │\n└───┴─────┘"
@@ -128,7 +128,7 @@ private func score(_ set: [Fixture], label: String, modes: [Mode] = Mode.allCase
         check(CopyFormat.fix(ink, context: FormatContext(strict: true))?.text == "The terminal hands macOS whatever is drawn on the screen, row by row, so a long line arrives broken.",
               "strict still fixes Claude Code text")
         let summary = CopyFormat.fix("⏺ A paragraph that Claude Code wrapped because it was far too long for\n  the pane.\n\n" + table)
-        check(summary?.summary == "Joined 1 wrapped line · table · Claude Code marks", "summary: \(summary?.summary ?? "nil")")
+        check(summary?.summary == "Joined 1 wrapped line · Table as Markdown · Claude Code marks removed", "summary: \(summary?.summary ?? "nil")")
 
         print("- tmux matching")
         let pane = TmuxPane(id: "%1", width: 20, text: "$ echo hello world and more words here\nhello world and more words here\n$ ")
