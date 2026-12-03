@@ -203,7 +203,56 @@ private func recognizedLines(in image: CGImage, languageCorrection: Bool = true)
             if readingScore(usable(retry)) > readingScore(usable(readings)) { readings = retry }
         }
     }
-    return try assembleLines(readings.filter { !isVertical($0, in: image) })
+    var lines = try assembleLines(readings.filter { !isVertical($0, in: image) })
+    verifyPunctuation(&lines, in: image)
+    return lines
+}
+
+// Checks each recognized `. , : ; • ·` (and an `i` that may be `;`) against the
+// ink at its estimated position, then applies the safe text rules.
+private func verifyPunctuation(_ lines: inout [OCRLine], in image: CGImage) {
+    let targets = checkedPunctuation.union(["i"])
+    if lines.contains(where: { $0.words.contains { $0.text.contains(where: targets.contains) } }),
+       let raster = GrayRaster(image) {
+        let monospaced = isMonospaced(lines)
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        for lineIndex in lines.indices {
+            let line = lines[lineIndex]
+            // Hangul has no Latin baseline to measure marks against; trust Vision there.
+            guard line.words.contains(where: { $0.text.contains(where: targets.contains) }),
+                  !line.words.contains(where: { $0.text.contains(where: isHangul) }) else { continue }
+            let box = line.box
+            let rect = CGRect(x: box.minX * width - 2, y: (1 - box.maxY - box.height * 0.3) * height,
+                              width: box.width * width + 4, height: box.height * height * 1.6)
+            guard let ink = LineInk(raster.components(in: rect)) else { continue }
+            for wordIndex in line.words.indices {
+                let word = line.words[wordIndex]
+                var characters = Array(word.text)
+                guard characters.contains(where: targets.contains) else { continue }
+                let advances = characters.map { monospaced ? 1 : proportionalAdvances[$0] ?? (isHangul($0) ? 90 : 55) }
+                let total = advances.reduce(0, +)
+                let left = Double(word.box.minX * width), span = Double(word.box.width * width)
+                var offset = 0.0
+                for index in characters.indices {
+                    defer { offset += advances[index] }
+                    let character = characters[index]
+                    guard targets.contains(character) else { continue }
+                    let center = left + (offset + advances[index] / 2) / total * span
+                    let half = max(advances[index] / total * span * 0.8, ink.letterHeight * 0.5)
+                    let leading = wordIndex == 0 && characters.count == 1
+                    guard let found = ink.classify(near: center, halfWidth: half, leading: leading),
+                          acceptsPunctuation(found, over: character, letterHeight: ink.letterHeight) else { continue }
+                    characters[index] = found
+                }
+                lines[lineIndex].words[wordIndex].text = String(characters)
+            }
+        }
+    }
+    for lineIndex in lines.indices {
+        for wordIndex in lines[lineIndex].words.indices {
+            lines[lineIndex].words[wordIndex].text = correctPunctuationText(lines[lineIndex].words[wordIndex].text)
+        }
+    }
 }
 
 private func assembleLines(_ readings: [Reading]) throws -> [OCRLine] {
