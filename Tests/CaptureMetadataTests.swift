@@ -1,5 +1,6 @@
 import AppKit
 
+// Run: ./test.sh
 @main
 enum CaptureMetadataTests {
     static func main() {
@@ -16,8 +17,13 @@ enum CaptureMetadataTests {
         for (original, optical) in [("x;", "x:"), ("a.b", "ab"), ("f();", "f()"), (".", ","), (";", ":")] {
             precondition(agreesWithCapture(original, optical))
         }
-        for (original, optical) in [("x;", "y:"), ("0.1", "0.7"), ("foo", "fo0")] {
-            precondition(!agreesWithCapture(original, optical))
+        for (original, optical) in [("x;", "y:"), ("0.1", "0.7"), ("foo", "fob"), ("ls -la", "cd -la"), ("wc -l", "wc -w")] {
+            precondition(!agreesWithCapture(original, optical), "\(original) must not match \(optical)")
+        }
+        // OCR confuses l/1/I/| and O/0/o in code fonts; exact AX text must still win.
+        for (original, optical) in [("ls -la", "1s -la"), ("ls -la", "Is -la"), ("ls -la", "1s -1a"), ("wc -l", "wc -1"),
+                                    ("git log", "git 1og"), ("foo", "fo0"), ("9f1c0e7a3b4d5l1I0O", "9f1c0e7a3b4d511100")] {
+            precondition(agreesWithCapture(original, optical), "\(original) should match \(optical)")
         }
         precondition(!agreesWithCapture("X", ""))
         precondition(!agreesWithCapture(String(repeating: "content ", count: 6), "content"))

@@ -26,6 +26,14 @@ func screenLines(_ boxes: [CGRect], in selection: CGRect) -> [CGRect] {
     }
 }
 
+func confusableCanonical(_ character: Character) -> Character {
+    switch character {
+    case "1", "I", "|": return "l"
+    case "0", "O": return "o"
+    default: return character
+    }
+}
+
 func isIsolatedSymbolRun(_ text: String) -> Bool {
     let token = text.trimmingCharacters(in: .whitespaces)
     return (1...8).contains(token.count) && token.allSatisfy { $0.isSymbol || $0.isPunctuation }
@@ -34,8 +42,10 @@ func isIsolatedSymbolRun(_ text: String) -> Bool {
 // Scrolling or animation can change the content after a screenshot. Check word
 // order and coverage before using a source string in place of the captured text.
 func agreesWithCapture(_ original: String, _ optical: String) -> Bool {
+    // OCR cannot reliably tell l/1/I/| or O/0/o apart in code fonts (`ls -la`
+    // reads as `1s -1a`). Compare them as one glyph so exact source text wins.
     func signature(_ value: String) -> [Character] {
-        value.filter { !$0.isWhitespace }.map { $0 }
+        value.filter { !$0.isWhitespace }.map(confusableCanonical)
     }
     let source = signature(original), captured = signature(optical)
     guard !source.isEmpty, !captured.isEmpty else { return false }
