@@ -113,6 +113,13 @@ final class ShortcutSettings {
         NotificationCenter.default.post(name: .pluckShortcutsChanged, object: self)
     }
 
+    /// Every action's default shortcut (⌥C and ⌃⌥⌘V).
+    static var defaultCombos: [ShortcutAction: KeyCombo] {
+        var result = [ShortcutAction: KeyCombo]()
+        for action in ShortcutAction.allCases { result[action] = action.defaultCombo }
+        return result
+    }
+
     /// Every action that currently has a shortcut.
     var all: [ShortcutAction: KeyCombo] {
         var result = [ShortcutAction: KeyCombo]()

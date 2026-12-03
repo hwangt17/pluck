@@ -1,0 +1,427 @@
+import AppKit
+import SwiftUI
+
+// The Settings window's content, after ~/Pages/pluck/screens.html #settings: tabs under the
+// traffic lights, a big title, grouped white cards with grey titles and one-line footnotes.
+// The window controller fills the model and handles the actions.
+
+struct IgnoredApp: Equatable, Identifiable {
+    var bundleID: String
+    var name: String
+    var id: String { bundleID }
+}
+
+final class SettingsViewModel: ObservableObject {
+    @Published var tab: SettingsTab = .general
+
+    // General
+    @Published var openAtLogin = false
+    @Published var loginNeedsApproval = false
+    @Published var showPopup = true
+    @Published var playSound = false
+
+    // Shortcuts
+    @Published var keys: [ShortcutAction: String] = [:]
+    @Published var recording: ShortcutAction?
+    /// A refused key under its row: (action, why).
+    @Published var refusal: (action: ShortcutAction, message: String)?
+    /// An app-level clash waiting for "Use it anyway" / "Keep …".
+    @Published var pending: (action: ShortcutAction, combo: KeyCombo, message: String)?
+
+    // History
+    @Published var saving = true
+    @Published var keepDays = 0
+    @Published var imageBudgetMB = 200
+    @Published var ignoredApps: [IgnoredApp] = []
+    @Published var skipUniversalClipboard = false
+    @Published var historyCount = 0
+    @Published var confirmingClear = false
+
+    // Permissions
+    @Published var status: [Permission: PermissionStatus] = [:]
+    /// The Show me card for this permission.
+    @Published var showingSteps: Permission?
+
+    var version = "1.0"
+    var copyright = "© 2026"
+
+    // Actions (set by the window controller).
+    var onTab: (SettingsTab) -> Void = { _ in }
+    var onOpenAtLogin: () -> Void = {}
+    var onOpenLoginItems: () -> Void = {}
+    var onShowPopup: () -> Void = {}
+    var onPlaySound: () -> Void = {}
+    var onRecord: (ShortcutAction) -> Void = { _ in }
+    var onUseAnyway: () -> Void = {}
+    var onKeepOld: () -> Void = {}
+    var onSaving: () -> Void = {}
+    var onKeepDays: (Int) -> Void = { _ in }
+    var onImageBudget: (Int) -> Void = { _ in }
+    var onRemoveApp: (String) -> Void = { _ in }
+    var onAddApp: () -> Void = {}
+    var onSkipUniversal: () -> Void = {}
+    var onClear: () -> Void = {}
+    var onConfirmClear: () -> Void = {}
+    var onCancelClear: () -> Void = {}
+    var onOpenSettings: (Permission) -> Void = { _ in }
+    var onShowSteps: (Permission?) -> Void = { _ in }
+    var onRelaunch: () -> Void = {}
+}
+
+struct SettingsView: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject var model: SettingsViewModel
+
+    static let width: CGFloat = 600
+
+    var body: some View {
+        let p = PluckPalette.of(scheme)
+        VStack(spacing: 0) {
+            tabs(p)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(model.tab.title).font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
+                    .padding(.top, 8)
+                switch model.tab {
+                case .general: general(p)
+                case .shortcuts: shortcuts(p)
+                case .history: history(p)
+                case .permissions: permissions(p)
+                case .about: about(p)
+                }
+            }
+            .padding(.horizontal, 26)
+            .padding(.top, 6)
+            .padding(.bottom, 22)
+        }
+        .frame(width: Self.width)
+        .background(p.canvas)
+        .overlay {
+            if model.confirmingClear {
+                ConfirmOverlay(onCancel: model.onCancelClear) {
+                    ClearConfirmView(count: model.historyCount, onClear: model.onConfirmClear, onCancel: model.onCancelClear)
+                }
+            } else if let permission = model.showingSteps {
+                ConfirmOverlay(onCancel: { model.onShowSteps(nil) }) { StepsCard(permission: permission, model: model) }
+            }
+        }
+    }
+
+    // MARK: Tabs
+
+    private func tabs(_ p: PluckPalette) -> some View {
+        HStack(spacing: 4) {
+            ForEach(SettingsTab.allCases, id: \.self) { tab in
+                let on = model.tab == tab
+                Button { model.onTab(tab) } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.symbol).font(.system(size: 17, weight: .regular)).frame(height: 22)
+                        Text(tab.title).font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(on ? p.eyebrow : p.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(minWidth: 66)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? p.soft : Color.clear))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(.top, 40)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: General
+
+    private func general(_ p: PluckPalette) -> some View {
+        VStack(spacing: 0) {
+            GroupTitle(text: "Pluck")
+            CardList {
+                SettingRow(title: "Open at login", subtitle: model.loginNeedsApproval ? "Allow Pluck in System Settings → General → Login Items" : nil) {
+                    if model.loginNeedsApproval { SmallButton(title: "Open", ghost: true, action: model.onOpenLoginItems) }
+                    PluckToggle(isOn: model.openAtLogin, action: model.onOpenAtLogin)
+                }
+                SettingRow(title: "Show the “Plucked” pop-up", subtitle: "By the pointer, 1.5 seconds") {
+                    PluckToggle(isOn: model.showPopup, action: model.onShowPopup)
+                }
+                SettingRow(title: "Play a sound", subtitle: "A soft pop") {
+                    PluckToggle(isOn: model.playSound, action: model.onPlaySound)
+                }
+            }
+            Footnote(text: "Problems always show a pop-up, even with the “Plucked” pop-up off.")
+        }
+    }
+
+    // MARK: Shortcuts
+
+    private func shortcuts(_ p: PluckPalette) -> some View {
+        let capture = ShortcutAction.allCases.filter { $0 != .openHistory }
+        return VStack(spacing: 0) {
+            GroupTitle(text: "Capture")
+            CardList {
+                ForEach(capture, id: \.self) { action in shortcutRow(action, p) }
+            }
+            Footnote(text: shortcutFootnote)
+            GroupTitle(text: "History")
+            CardList { shortcutRow(.openHistory, p) }
+            Footnote(text: "Click a shortcut, then press the new keys. Esc cancels, ⌫ removes it.")
+        }
+    }
+
+    private func shortcutRow(_ action: ShortcutAction, _ p: PluckPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingRow(title: action.settingsTitle, subtitle: action.settingsSubtitle) { recorder(action, p) }
+            if let refusal = model.refusal, refusal.action == action {
+                Text(refusal.message)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(scheme == .dark ? Color(hex: 0xFF7A6B) : Color(hex: 0xC8321E))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+            }
+            if let pending = model.pending, pending.action == action {
+                let message = pending.message
+                let old = model.keys[action]
+                WarnBox(lead: Self.splitLead(message).lead, text: Self.splitLead(message).rest) {
+                    SmallButton(title: "Use it anyway", ghost: true, action: model.onUseAnyway)
+                    SmallButton(title: old.map { "Keep " + $0 } ?? "Keep no key", action: model.onKeepOld)
+                }
+                .padding(.top, 10)
+            }
+        }
+    }
+
+    /// "⇧⌘V: Paste and Match Style in …" → "⇧⌘V:" bold, the rest plain; "⌥X types …" → "⌥X" bold.
+    static func splitLead(_ message: String) -> (lead: String, rest: String) {
+        if let colon = message.range(of: ": ") {
+            return (String(message[..<colon.lowerBound]) + ":", String(message[colon.upperBound...]))
+        }
+        guard let space = message.firstIndex(of: " ") else { return (message, "") }
+        return (String(message[..<space]), String(message[message.index(after: space)...]))
+    }
+
+    @ViewBuilder private func recorder(_ action: ShortcutAction, _ p: PluckPalette) -> some View {
+        let recording = model.recording == action
+        Button { model.onRecord(action) } label: {
+            if recording || model.pending?.action == action {
+                Text(recording ? "Type a shortcut…" : model.pending?.combo.display ?? "")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.eyebrow)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(p.accent, style: StrokeStyle(lineWidth: 2, dash: [4, 3])))
+            } else if let key = model.keys[action] {
+                KeyCap(text: key)
+            } else {
+                KeyCap(text: "Set key", dimmed: true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(recording ? "Recording a shortcut for \(action.settingsTitle)" : "\(action.settingsTitle): \(model.keys[action] ?? "no shortcut")")
+    }
+
+    // MARK: History
+
+    private func history(_ p: PluckPalette) -> some View {
+        VStack(spacing: 0) {
+            GroupTitle(text: "Saving")
+            CardList {
+                SettingRow(title: "Save what I copy", subtitle: "Every app, not just Pluck") {
+                    PluckToggle(isOn: model.saving, action: model.onSaving)
+                }
+                SettingRow(title: "Keep copies for", subtitle: nil) {
+                    ChipMenu(options: choices(keepDayChoices, including: model.keepDays) { "\($0) days" }, selected: model.keepDays, onSelect: model.onKeepDays)
+                }
+                SettingRow(title: "Space for images", subtitle: "Text always keeps its own room") {
+                    ChipMenu(options: choices(imageBudgetChoices, including: model.imageBudgetMB) { "\($0) MB" }, selected: model.imageBudgetMB, onSelect: model.onImageBudget)
+                }
+            }
+            Footnote(text: "Big images never push text out. When images run out of room, the oldest image goes first.")
+            GroupTitle(text: "Never save from")
+            CardList {
+                FlowChips(apps: model.ignoredApps, onRemove: model.onRemoveApp, onAdd: model.onAddApp)
+                SettingRow(title: "Skip copies from my iPhone", subtitle: "Universal Clipboard") {
+                    PluckToggle(isOn: model.skipUniversalClipboard, action: model.onSkipUniversal)
+                }
+            }
+            CardList {
+                Button(action: model.onClear) {
+                    Text("Clear history…").font(.system(size: 14.5, weight: .semibold)).foregroundStyle(p.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 16)
+        }
+    }
+
+    // MARK: Permissions
+
+    private func permissions(_ p: PluckPalette) -> some View {
+        VStack(spacing: 0) {
+            GroupTitle(text: "Needed")
+            CardList { permissionRow(.screenRecording, subtitle: "Lets Pluck read the area you drag over", p) }
+            Footnote(text: "Pluck only looks at the area you choose, only when you press the key. Nothing leaves your Mac.")
+            GroupTitle(text: "Optional")
+            CardList { permissionRow(.accessibility, subtitle: "Exact text from apps, and pasting for you", p) }
+            Footnote(text: "Without Accessibility, Pluck still works: it reads pixels, and pastes become “copied, press ⌘V”.")
+        }
+    }
+
+    private func permissionRow(_ permission: Permission, subtitle: String, _ p: PluckPalette) -> some View {
+        let status = model.status[permission] ?? .notAllowed
+        return VStack(alignment: .leading, spacing: 0) {
+            SettingRow(title: permission.title, subtitle: subtitle) {
+                switch status {
+                case .allowed: Pill(text: status.pill, foreground: p.ok, background: p.okSoft)
+                case .notAllowed, .needsReset: Pill(text: status.pill, foreground: p.warn, background: p.warnSoft)
+                }
+            }
+            if let advice = PermissionAdvice.make(permission, status) {
+                WarnBox(lead: advice.lead, text: advice.text) {
+                    ForEach(Array(advice.buttons.enumerated()), id: \.offset) { index, button in
+                        switch button {
+                        case .openSettings:
+                            SmallButton(title: "Open \(permission.title) settings", ghost: index > 0) { model.onOpenSettings(permission) }
+                        case .showMe:
+                            SmallButton(title: "Show me", ghost: true) { model.onShowSteps(permission) }
+                        case .relaunch:
+                            SmallButton(title: "Quit & reopen", ghost: true, action: model.onRelaunch)
+                        }
+                    }
+                }
+                .padding(.top, 10)
+            }
+        }
+    }
+
+    // MARK: About
+
+    private func about(_ p: PluckPalette) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                HenHead(mood: .happy, width: 64)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Pluck \(model.version)").font(.system(size: 22, weight: .heavy)).tracking(-0.88).foregroundStyle(p.ink)
+                    Text("Copies the text you can’t select. Made on a Mac, for a Mac.").font(.system(size: 12.5)).foregroundStyle(p.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(p.card))
+            .padding(.top, 18)
+            Footnote(text: model.copyright + ". Everything Pluck reads stays on this Mac.")
+        }
+    }
+}
+
+/// "Never save from": app chips with an ×, then "+ Add app".
+struct FlowChips: View {
+    @Environment(\.colorScheme) private var scheme
+    var apps: [IgnoredApp]
+    var onRemove: (String) -> Void
+    var onAdd: () -> Void
+
+    var body: some View {
+        let p = PluckPalette.of(scheme)
+        FlowLayout(spacing: 6) {
+            ForEach(apps) { app in
+                HStack(spacing: 6) {
+                    Text(app.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.muted).lineLimit(1)
+                    Button { onRemove(app.bundleID) } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(p.faint)
+                            .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stop ignoring \(app.name)")
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(p.chip))
+            }
+            Button(action: onAdd) {
+                Text("+ Add app").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.eyebrow)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(p.soft))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// Lays children out in rows, wrapping when a row is full.
+struct FlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += row + spacing; row = 0 }
+            x += size.width + spacing
+            widest = max(widest, x - spacing)
+            row = max(row, size.height)
+        }
+        return CGSize(width: proposal.width ?? widest, height: y + row)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            row = max(row, size.height)
+        }
+    }
+}
+
+/// Show me: the three reset steps.
+struct StepsCard: View {
+    @Environment(\.colorScheme) private var scheme
+    var permission: Permission
+    @ObservedObject var model: SettingsViewModel
+
+    var body: some View {
+        let p = PluckPalette.of(scheme)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Reset \(permission.title)").font(.system(size: 22, weight: .heavy)).tracking(-0.88).foregroundStyle(p.ink)
+            Text("Takes a minute. Pluck notices by itself when it’s back.").font(.system(size: 13.5)).foregroundStyle(p.muted).padding(.top, 4)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(PermissionAdvice.resetSteps(permission).enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("\(index + 1)").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: 20, height: 20).background(Circle().fill(p.accent))
+                        Text(step).font(.system(size: 14)).foregroundStyle(p.ink).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(p.card))
+            .padding(.top, 14)
+            HStack(spacing: 8) {
+                SmallButton(title: "Open \(permission.title) settings") { model.onOpenSettings(permission) }
+                SmallButton(title: "Done", ghost: true) { model.onShowSteps(nil) }
+            }
+            .padding(.top, 16)
+        }
+        .padding(22)
+        .frame(width: 380)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(p.canvas))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 0.5))
+        .compositingGroup()
+        .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.28), radius: 30, y: 16)
+    }
+}

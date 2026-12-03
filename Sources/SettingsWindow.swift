@@ -1,0 +1,279 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The Settings window (⌘, from any Pluck window, the panel, or the right-click menu). Reads and
+/// writes the same settings objects the rest of Pluck uses, so changes apply at once.
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+    // Set by AppDelegate.
+    /// Pluck's own hot keys are switched off while the recorder listens, or ⌥C would start a capture.
+    var suspendHotKeys: (Bool) -> Void = { _ in }
+    /// Pause / Resume, through the same path as the menu (store polling, glyph).
+    var togglePause: () -> Void = {}
+    /// History changed here (cleared, trimmed): redraw the History window.
+    var historyChanged: () -> Void = {}
+    var showError: (String) -> Void = { _ in }
+
+    private let store: ClipStore
+    private let history: HistorySettings
+    private let general: GeneralSettings
+    private let shortcuts: ShortcutSettings
+    private let launchAtLogin: LaunchAtLogin
+    private let permissions: PermissionCenter
+    var checker = ShortcutClashChecker()
+
+    private let model = SettingsViewModel()
+    private var window: NSWindow?
+    private var keyMonitor: Any?
+    private var poll: Timer?
+    private var observers: [NSObjectProtocol] = []
+
+    init(store: ClipStore, history: HistorySettings, general: GeneralSettings, shortcuts: ShortcutSettings,
+         launchAtLogin: LaunchAtLogin, permissions: PermissionCenter) {
+        self.store = store
+        self.history = history
+        self.general = general
+        self.shortcuts = shortcuts
+        self.launchAtLogin = launchAtLogin
+        self.permissions = permissions
+        super.init()
+        wire()
+        observers.append(NotificationCenter.default.addObserver(forName: .pluckShortcutsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refresh()
+        })
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            guard self?.window?.isVisible == true else { return }
+            self?.refresh()
+        })
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0); NSWorkspace.shared.notificationCenter.removeObserver($0) }
+    }
+
+    var isVisible: Bool { window?.isVisible == true }
+
+    func show(tab: SettingsTab? = nil) {
+        if let tab { select(tab) }
+        let window = self.window ?? makeWindow()
+        refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        updatePolling()
+    }
+
+    private func makeWindow() -> NSWindow {
+        let controller = NSHostingController(rootView: SettingsView(model: model))
+        // The window takes the size of the tab's content.
+        controller.sizingOptions = .preferredContentSize
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.title = "Pluck Settings"
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.delegate = self
+        window.center()
+        self.window = window
+        return window
+    }
+
+    func windowDidResignKey(_ notification: Notification) { stopRecording() }
+
+    func windowWillClose(_ notification: Notification) {
+        stopRecording()
+        model.pending = nil
+        model.refusal = nil
+        model.confirmingClear = false
+        model.showingSteps = nil
+        updatePolling(closing: true)
+    }
+
+    // MARK: Model
+
+    private func select(_ tab: SettingsTab) {
+        stopRecording()
+        model.refusal = nil
+        model.pending = nil
+        model.tab = tab
+        refresh()
+        updatePolling()
+    }
+
+    /// Reads every setting into the model.
+    func refresh() {
+        model.openAtLogin = launchAtLogin.isEnabled
+        model.loginNeedsApproval = launchAtLogin.state == .needsApproval
+        model.showPopup = general.showPluckedPopup
+        model.playSound = general.playSound
+        model.keys = shortcuts.all.mapValues(\.display)
+        model.saving = !history.historyPaused
+        model.keepDays = history.keepDays
+        model.imageBudgetMB = history.imageBudgetMB
+        model.ignoredApps = history.ignoredBundleIDs.map { IgnoredApp(bundleID: $0, name: ignoredAppName($0)) }
+        model.skipUniversalClipboard = history.skipUniversalClipboard
+        model.historyCount = store.entries.count
+        if model.tab == .permissions || window?.isVisible != true {
+            for permission in Permission.allCases { model.status[permission] = permissions.status(permission) }
+        }
+        model.version = pluckVersion()
+        model.copyright = (Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String) ?? "© 2026"
+    }
+
+    /// Permissions are re-read every 2 s while their tab is showing (System Settings has no callback).
+    private func updatePolling(closing: Bool = false) {
+        let wanted = !closing && model.tab == .permissions && window?.isVisible == true
+        if wanted, poll == nil {
+            let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                for permission in Permission.allCases {
+                    let status = self.permissions.status(permission)
+                    if self.model.status[permission] != status { self.model.status[permission] = status }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            poll = timer
+        } else if !wanted {
+            poll?.invalidate()
+            poll = nil
+        }
+    }
+
+    private func wire() {
+        model.onTab = { [weak self] tab in self?.select(tab) }
+        model.onOpenAtLogin = { [weak self] in
+            guard let self else { return }
+            do {
+                try self.launchAtLogin.setEnabled(!self.launchAtLogin.isEnabled)
+            } catch {
+                self.showError("Could not change Open at Login: \(error.localizedDescription)")
+            }
+            self.refresh()
+        }
+        model.onOpenLoginItems = { [weak self] in self?.launchAtLogin.openSystemSettings() }
+        model.onShowPopup = { [weak self] in
+            guard let self else { return }
+            self.general.showPluckedPopup.toggle()
+            self.refresh()
+        }
+        model.onPlaySound = { [weak self] in
+            guard let self else { return }
+            self.general.playSound.toggle()
+            if self.general.playSound { NSSound(named: "Pop")?.play() }
+            self.refresh()
+        }
+        model.onRecord = { [weak self] action in self?.record(action) }
+        model.onUseAnyway = { [weak self] in
+            guard let self, let pending = self.model.pending else { return }
+            self.model.pending = nil
+            self.shortcuts.setCombo(pending.combo, for: pending.action)
+        }
+        model.onKeepOld = { [weak self] in self?.model.pending = nil }
+        model.onSaving = { [weak self] in
+            self?.togglePause()
+            self?.refresh()
+        }
+        model.onKeepDays = { [weak self] days in
+            guard let self else { return }
+            self.history.keepDays = days
+            self.store.applyLimits()
+            self.historyChanged()
+            self.refresh()
+        }
+        model.onImageBudget = { [weak self] megabytes in
+            guard let self else { return }
+            self.history.imageBudgetMB = megabytes
+            self.store.applyLimits()
+            self.historyChanged()
+            self.refresh()
+        }
+        model.onRemoveApp = { [weak self] bundleID in
+            guard let self else { return }
+            self.history.ignoredBundleIDs.removeAll { $0 == bundleID }
+            self.refresh()
+        }
+        model.onAddApp = { [weak self] in self?.addIgnoredApps() }
+        model.onSkipUniversal = { [weak self] in
+            guard let self else { return }
+            self.history.skipUniversalClipboard.toggle()
+            self.refresh()
+        }
+        model.onClear = { [weak self] in
+            guard let self, !self.store.entries.isEmpty else { NSSound.beep(); return }
+            self.model.confirmingClear = true
+        }
+        model.onConfirmClear = { [weak self] in
+            guard let self else { return }
+            self.store.clear()
+            self.model.confirmingClear = false
+            self.historyChanged()
+            self.refresh()
+        }
+        model.onCancelClear = { [weak self] in self?.model.confirmingClear = false }
+        model.onOpenSettings = { [weak self] permission in self?.permissions.fix(permission) }
+        model.onShowSteps = { [weak self] permission in self?.model.showingSteps = permission }
+        model.onRelaunch = { relaunchPluck() }
+    }
+
+    // MARK: Shortcut recorder
+
+    private func record(_ action: ShortcutAction) {
+        if model.recording == action { stopRecording(); return }
+        stopRecording()
+        model.refusal = nil
+        model.pending = nil
+        model.recording = action
+        suspendHotKeys(true)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.model.recording != nil else { return event }
+            self.recorderKey(event)
+            return nil // the recorder takes every key while it listens
+        }
+    }
+
+    private func recorderKey(_ event: NSEvent) {
+        guard let action = model.recording, !event.isARepeat else { return }
+        let outcome = RecorderOutcome.decide(keyCode: Int(event.keyCode), modifiers: carbonModifiers(event.modifierFlags),
+                                             for: action, current: shortcuts.all, checker: checker)
+        stopRecording()
+        switch outcome {
+        case .cancel: break
+        case .clear: shortcuts.setCombo(nil, for: action)
+        case .save(let combo): shortcuts.setCombo(combo, for: action)
+        case .refuse(let message): model.refusal = (action, message)
+        case let .confirm(combo, message): model.pending = (action, combo, message)
+        }
+    }
+
+    private func stopRecording() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        guard model.recording != nil else { return }
+        model.recording = nil
+        suspendHotKeys(false)
+    }
+
+    // MARK: Ignored apps
+
+    private func addIgnoredApps() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Never save"
+        panel.message = "Copies made in these apps won’t be saved to history."
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK else { return }
+            var ids = self.history.ignoredBundleIDs
+            for url in panel.urls {
+                guard let id = Bundle(url: url)?.bundleIdentifier, !ids.contains(id) else { continue }
+                ids.append(id)
+            }
+            self.history.ignoredBundleIDs = ids
+            self.refresh()
+        }
+    }
+}
