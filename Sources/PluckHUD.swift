@@ -26,6 +26,8 @@ final class PluckHUD {
         let host = hosting ?? HUDHostingView(rootView: AnyView(content))
         host.rootView = AnyView(content)
         host.onHover = { [weak self] inside in self?.hoverChanged(inside) }
+        // Only a card with a button takes the pointer; a stale hover from an earlier card mustn't keep this one up.
+        if card.button == nil { host.resetHover() }
         hosting = host
         panel.contentView = host
         host.layoutSubtreeIfNeeded()
@@ -60,6 +62,8 @@ final class PluckHUD {
     func hide(animated: Bool = true) {
         dismissal?.cancel()
         dismissal = nil
+        // AppKit may not send mouseExited when the window leaves under the pointer.
+        hosting?.resetHover()
         generation += 1
         let mine = generation
         guard let panel, panel.isVisible else { card = nil; return }
@@ -114,6 +118,8 @@ final class HUDHostingView: NSHostingView<AnyView> {
     private var area: NSTrackingArea?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func resetHover() { isHovered = false }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

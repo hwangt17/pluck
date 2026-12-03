@@ -277,15 +277,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             },
             capture: { [weak self] action in
                 guard let self else { return }
-                self.menuPanel.close()
-                // Let the panel leave the screen before a capture starts.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    if action == .copyTerminal {
-                        // The tile reads exactly when it can, from pixels otherwise.
-                        self.capture(as: AXIsProcessTrusted() ? .exactTerminal : .terminal)
-                    } else {
-                        self.perform(action)
-                    }
+                // capture(as:) closes the panel and waits for it to leave the screen.
+                if action == .copyTerminal {
+                    // The tile reads exactly when it can, from pixels otherwise.
+                    self.capture(as: AXIsProcessTrusted() ? .exactTerminal : .terminal)
+                } else {
+                    if action == .openHistory { self.menuPanel.close() }
+                    self.perform(action)
                 }
             },
             openHistory: { [weak self] in
@@ -469,7 +467,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSSear
             requestPermission(.screenRecording)
             return
         }
-        menuPanel.close()
+        if menuPanel.isVisible {
+            // A shortcut pressed with the panel open: let the panel leave the screen first, so a
+            // window or full-screen capture doesn't include it.
+            menuPanel.close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.capture(as: kind) }
+            return
+        }
         hud.hide(animated: false)
         // Read the pointer's screen and the front app now, on the main thread, before the capture starts.
         let region = kind == .fullScreen ? screenRectUnderPointer() : nil
