@@ -426,7 +426,7 @@ private final class TIFFPromise: NSObject, NSPasteboardItemDataProvider {
             check(store.entries.count == 1, "one entry, not two")
             let entry = store.entries[0]
             check(entry.id == recorded?.id && entry.preview == wrappedFixed, "the entry became the fixed text")
-            check(entry.formatFix == "Joined 1 wrapped line · Claude Code marks", "what changed: \(entry.formatFix ?? "nil")")
+            check(entry.formatFix == "Joined 1 wrapped line · Claude Code marks removed", "what changed: \(entry.formatFix ?? "nil")")
             check(entry.source?.bundleID == "com.apple.Terminal", "source kept")
             let original = store.items(for: entry)?.first?[ClipStore.originalType].flatMap { String(data: $0, encoding: .utf8) }
             check(original == wrapped, "the original is kept")

@@ -195,7 +195,12 @@ struct HistoryView: View {
         return HStack(spacing: 16) {
             hint("↩", model.pasteTarget.map { "Paste into " + $0 } ?? "Paste")
             hint("⌘↩", "Copy")
-            hint("⌘M", "Markdown").opacity(tableSelected ? 1 : 0.45)
+            // A fixed terminal copy is never a table: its spot shows how to paste the copy as it was.
+            if model.selectedRow?.formatFixed == true {
+                hint("⌥↩", "Original")
+            } else {
+                hint("⌘M", "Markdown").opacity(tableSelected ? 1 : 0.45)
+            }
             hint("⌫", "Delete")
             hint("esc", model.query.isEmpty ? "Close" : "Clear search")
         }
@@ -303,6 +308,7 @@ struct HistoryCard: View {
             case .pixels?: Pill(text: "From pixels", foreground: p.warn, background: p.warnSoft)
             case nil: EmptyView()
             }
+            if row.formatFixed { Pill(text: "Format fixed", foreground: p.eyebrow, background: p.soft) }
         }
         .font(.system(size: 12.5))
         .foregroundStyle(p.muted)

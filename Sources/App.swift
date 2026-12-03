@@ -93,10 +93,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Where the pointer and the selection were when the selection ended, for placing the pop-up.
     private var capturePointer: CGPoint?
     private var captureSelection: CGRect?
+    /// The copy as it was, behind the "Fixed the format" pop-up's Undo.
+    private var undoOriginal: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.hiddenMainMenu()
+        setupTerminalFix()
         if !historyPaused { store.start() }
         setupMenu()
         setupFeedback()
@@ -105,8 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.registerHotKeys()
         }
         // Screen Recording can be switched off in System Settings at any time; look again whenever apps change.
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             self?.refreshScreenAccess()
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.updatePollingSpeed(front: app?.bundleIdentifier)
         }
         refreshScreenAccess()
         let welcome = OnboardingState.standard
@@ -139,6 +144,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menuPanel.onReturn = { [weak self] in self?.pasteLast() }
         menuPanel.onSettings = { [weak self] in self?.openSettings() }
+    }
+
+    /// "Fix copies from the terminal": ClipStore asks the fixer (tmux, then the heuristics) off the
+    /// main thread and reports here once the fixed text is on the clipboard.
+    private func setupTerminalFix() {
+        let fixer = TerminalCopyFixer()
+        store.copyFixer = { text, strict in fixer.fix(text, strict: strict) }
+        store.fixEnabled = { [general] in general.fixTerminalCopies }
+        store.onReformat = { [weak self] _, fix, original in self?.formatFixed(fix, original: original) }
+        updatePollingSpeed(front: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+    }
+
+    private func updatePollingSpeed(front: String?) {
+        store.setFastPolling(general.fixTerminalCopies && TerminalCopy.isTerminal(front))
+    }
+
+    private func formatFixed(_ fix: FormatFix, original: String) {
+        undoOriginal = original
+        capturePointer = nil
+        captureSelection = nil
+        showCard(.card(for: .formatFixed(changes: fix.changes)))
+        history.refresh()
     }
 
     /// The menu bar hen's badge when Pluck can't capture the screen.
@@ -417,6 +444,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .showText: textCheck.show(hudText ?? "")
         case .fixScreenRecording: fixPermission(.screenRecording)
         case .turnOnAccessibility: fixPermission(.accessibility)
+        case .undoFormat:
+            // Marked as Pluck's own, so it isn't fixed again; History keeps the fixed entry (⌥↩ there too).
+            if let original = undoOriginal { store.write(original) }
+            undoOriginal = nil
         case .copyReadText:
             let item = NSPasteboardItem()
             item.setString(hudText ?? "", forType: .string)
@@ -614,7 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showCard(.card(for: .failed("Pluck couldn’t write to the clipboard.")))
             return false
         }
-        if !historyPaused { store.captureNow(capture: capture) }
+        if !historyPaused { store.captureNow(capture: capture, ownWrite: true) }
         return true
     }
 
@@ -736,6 +767,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeHistoryWindow() -> HistoryWindowController {
         let window = HistoryWindowController(store: store, settings: settings)
         window.restore = { [weak self] entry in self?.restore(entry) ?? false }
+        window.restoreOriginal = { [weak self] entry in self?.store.restoreOriginal(entry) ?? false }
         window.paste = { [weak self] app in self?.paste(into: app) }
         window.copyString = { [weak self] text in
             let item = NSPasteboardItem()

@@ -87,6 +87,9 @@ func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> Int {
 /// The recorder's footnote: ⇧⌘4 is the one people try first.
 let shortcutFootnote = "⇧⌘4 isn’t offered here: macOS uses it for screenshots, and ⌃⇧⌘4 already copies an area to the clipboard."
 
+/// What "Fix copies from the terminal" does.
+let terminalFixFootnote = "Joins lines the terminal or Claude Code wrapped, drops Claude Code’s marks and margin, and turns box tables into Markdown. Code, lists and real line breaks stay. Undo in the pop-up, or ⌥↩ in History, pastes the copy as it was."
+
 /// "Keep copies for": 0 = forever.
 let keepDayChoices: [(title: String, value: Int)] = [("Forever", 0), ("7 days", 7), ("30 days", 30), ("90 days", 90)]
 /// "Space for images", in MB.

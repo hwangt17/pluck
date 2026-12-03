@@ -8,6 +8,8 @@ import SwiftUI
 final class HistoryWindowController: NSObject, NSWindowDelegate {
     // Set by AppDelegate.
     var restore: (ClipEntry) -> Bool = { _ in false }
+    /// ⌥↩: a fixed terminal copy's original text back on the clipboard.
+    var restoreOriginal: (ClipEntry) -> Bool = { _ in false }
     /// Brings the app forward and presses ⌘V in it (or says "copied" when it can't).
     var paste: (NSRunningApplication?) -> Void = { _ in }
     /// Writes plain text to the clipboard (and history). Returns false on failure.
@@ -130,6 +132,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         panel.center()
         panel.navigate = { [weak self] offset in self?.move(offset) }
         panel.choose = { [weak self] paste in self?.choose(paste: paste) }
+        panel.chooseOriginal = { [weak self] in self?.chooseOriginal() }
         panel.markdown = { [weak self] in self?.copyMarkdown() }
         panel.dismissPicker = { [weak self] in self?.dismiss() }
         panel.deleteSelection = { [weak self] in self?.deleteSelected() }
@@ -198,6 +201,16 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         panel?.orderOut(nil)
         model.thumbnails.removeAll()
         if paste { self.paste(previousApp) } else { previousApp?.activate(options: []) }
+    }
+
+    /// ⌥↩: pastes the copy as it was before Pluck fixed its format (other entries paste as usual).
+    private func chooseOriginal() {
+        guard let entry = selectedEntry else { NSSound.beep(); return }
+        guard entry.formatFix != nil else { choose(paste: true); return }
+        guard restoreOriginal(entry) else { showError("Could not put the original text back on the clipboard."); return }
+        panel?.orderOut(nil)
+        model.thumbnails.removeAll()
+        paste(previousApp)
     }
 
     private func copyMarkdown() {
@@ -308,6 +321,7 @@ func makeThumbnail(_ data: Data, maxPixels: Int) -> (image: NSImage, pixelSize: 
 final class HistoryPanel: NSPanel {
     var navigate: ((Int) -> Void)?
     var choose: ((_ paste: Bool) -> Void)?
+    var chooseOriginal: (() -> Void)?
     var markdown: (() -> Void)?
     var dismissPicker: (() -> Void)?
     var deleteSelection: (() -> Void)?
@@ -344,6 +358,7 @@ final class HistoryPanel: NSPanel {
             case (kVK_DownArrow, []): navigate?(1); return
             case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): choose?(true); return
             case (kVK_Return, .command), (kVK_ANSI_KeypadEnter, .command): choose?(false); return
+            case (kVK_Return, .option), (kVK_ANSI_KeypadEnter, .option): chooseOriginal?(); return
             case (kVK_ANSI_M, .command): markdown?(); return
             case (kVK_ANSI_F, .command): focusSearch?(); return
             case (kVK_Escape, []):

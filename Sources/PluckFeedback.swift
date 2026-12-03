@@ -35,6 +35,8 @@ enum PluckReport: Equatable {
     case copied(accessibilityOff: Bool)
     /// The panel's Copy again: the last entry is back on the clipboard. `detail`: "4 lines", "Image"…
     case copiedAgain(detail: String)
+    /// A terminal copy's format was fixed on the clipboard: what changed, one item per line.
+    case formatFixed(changes: [String])
     case failed(String)
 }
 
@@ -49,7 +51,7 @@ extension PluckReport {
 }
 
 enum HUDButton: Equatable {
-    case showText, fixScreenRecording, turnOnAccessibility, copyReadText
+    case showText, fixScreenRecording, turnOnAccessibility, copyReadText, undoFormat
 
     var title: String {
         switch self {
@@ -57,6 +59,7 @@ enum HUDButton: Equatable {
         case .fixScreenRecording: return "Fix it"
         case .turnOnAccessibility: return "Turn on"
         case .copyReadText: return "Copy read text"
+        case .undoFormat: return "Undo"
         }
     }
 }
@@ -120,6 +123,9 @@ struct HUDCard: Equatable {
                            button: accessibilityOff ? .turnOnAccessibility : nil)
         case .copiedAgain(let detail):
             return HUDCard(icon: .head(.happy), eyebrow: "Copied again", number: detail, sub: "Ready to paste with ⌘V", isSuccess: true)
+        case .formatFixed(let changes):
+            return HUDCard(icon: .tile(.terminal), eyebrow: "Fixed the format", sub: changes.joined(separator: "\n"),
+                           button: .undoFormat, isSuccess: true)
         case .failed(let message):
             return HUDCard(icon: .head(.sleep), eyebrow: "Something went wrong", tone: .muted, sub: message)
         }
@@ -269,6 +275,7 @@ final class GeneralSettings {
     enum Key {
         static let showPluckedPopup = "showPluckedPopup"
         static let playSound = "playSound"
+        static let fixTerminalCopies = "fixTerminalCopies"
     }
 
     static let standard = GeneralSettings()
@@ -282,6 +289,12 @@ final class GeneralSettings {
     var showPluckedPopup: Bool {
         get { defaults.object(forKey: Key.showPluckedPopup) == nil ? true : defaults.bool(forKey: Key.showPluckedPopup) }
         set { defaults.set(newValue, forKey: Key.showPluckedPopup) }
+    }
+
+    /// Copies from a terminal get their wrapped lines joined and Claude Code's marks removed. On unless turned off.
+    var fixTerminalCopies: Bool {
+        get { defaults.object(forKey: Key.fixTerminalCopies) == nil ? true : defaults.bool(forKey: Key.fixTerminalCopies) }
+        set { defaults.set(newValue, forKey: Key.fixTerminalCopies) }
     }
 
     /// A soft sound on a successful capture. Off unless turned on.

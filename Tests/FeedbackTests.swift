@@ -164,6 +164,17 @@ import AppKit
         let again = HUDCard.card(for: .copiedAgain(detail: "4 lines"))
         precondition(again.eyebrow == "Copied again" && again.number == "4 lines" && again.isSuccess && again.button == nil)
 
+        let fixed = HUDCard.card(for: .formatFixed(changes: ["Joined 6 wrapped lines", "Table as Markdown"]))
+        precondition(fixed.eyebrow == "Fixed the format" && fixed.sub == "Joined 6 wrapped lines\nTable as Markdown")
+        precondition(fixed.button == .undoFormat && HUDButton.undoFormat.title == "Undo" && fixed.isSuccess && fixed.duration == 4,
+                     "a success card (the pop-up setting can hide it) with Undo, up long enough to reach")
+        let generalSuite = "FeedbackTests-fix-" + UUID().uuidString
+        let generalSettings = GeneralSettings(defaults: UserDefaults(suiteName: generalSuite)!)
+        precondition(generalSettings.fixTerminalCopies, "fixing terminal copies is on by default")
+        generalSettings.fixTerminalCopies = false
+        precondition(!generalSettings.fixTerminalCopies)
+        UserDefaults.standard.removePersistentDomain(forName: generalSuite)
+
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         let noon = calendar.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 12))!

@@ -19,6 +19,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var loginNeedsApproval = false
     @Published var showPopup = true
     @Published var playSound = false
+    @Published var fixTerminalCopies = true
 
     // Shortcuts
     @Published var keys: [ShortcutAction: String] = [:]
@@ -51,6 +52,7 @@ final class SettingsViewModel: ObservableObject {
     var onOpenLoginItems: () -> Void = {}
     var onShowPopup: () -> Void = {}
     var onPlaySound: () -> Void = {}
+    var onFixTerminalCopies: () -> Void = {}
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
@@ -152,6 +154,13 @@ struct SettingsView: View {
                 }
             }
             Footnote(text: "Problems always show a pop-up, even with the “Plucked” pop-up off.")
+            GroupTitle(text: "Copying")
+            CardList {
+                SettingRow(title: "Fix copies from the terminal", subtitle: "Terminal, iTerm, Ghostty, Warp, kitty and more") {
+                    PluckToggle(isOn: model.fixTerminalCopies, action: model.onFixTerminalCopies)
+                }
+            }
+            Footnote(text: terminalFixFootnote)
         }
     }
 

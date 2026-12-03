@@ -75,6 +75,11 @@ import AppKit
     }
 
     static func rows() {
+        var fixedEntry = ClipEntry(date: now, kind: .text, preview: "joined text", key: "t:fixed", byteCount: 11,
+                                   types: [["public.utf8-plain-text", ClipStore.originalType]], inlineItems: nil)
+        precondition(!HistoryRow.make(fixedEntry, now: now).formatFixed)
+        fixedEntry.formatFix = "Joined 2 wrapped lines"
+        precondition(HistoryRow.make(fixedEntry, now: now).formatFixed, "a fixed terminal copy shows the Format fixed pill")
         let terminal = HistoryRow.make(entry("\n   npm run build  \nsecond", source: ClipSource(bundleID: "com.apple.Terminal", name: "Terminal"),
                                              capture: CaptureInfo(mode: .terminal, exact: true, monospaced: true, lines: 2)),
                                        now: now, calendar: calendar)

@@ -89,6 +89,8 @@ struct HistoryRow: Identifiable, Equatable {
     /// "Text · 1 line", "Table · 5 × 3", "Image · 1280 × 720", "File · moved or deleted"…
     var kind: String
     var badge: LastCard.Badge?
+    /// A terminal copy whose format Pluck fixed: ⌥↩ pastes the original.
+    var formatFixed = false
     var category: HistoryFilter
     var leading: Leading
     /// A file copy whose files are all gone: shown faded.
@@ -152,7 +154,8 @@ struct HistoryRow: Identifiable, Equatable {
         return HistoryRow(id: entry.id, title: String(title.prefix(200)), monospaced: entry.capture?.monospaced ?? false,
                           appName: entry.source?.name, appBundleID: entry.source?.bundleID,
                           time: relativeTime(entry.date, now: now, calendar: calendar), kind: kind,
-                          badge: entry.capture?.exact.map { $0 ? .exact : .pixels }, category: category, leading: leading,
+                          badge: entry.capture?.exact.map { $0 ? .exact : .pixels }, formatFixed: entry.formatFix != nil,
+                          category: category, leading: leading,
                           faded: missingFiles, canPaste: entry.kind != .tooBig,
                           isTable: entry.isTable || entry.capture?.mode == .markdown)
     }

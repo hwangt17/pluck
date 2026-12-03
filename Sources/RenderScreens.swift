@@ -61,6 +61,7 @@ enum ScreenRenderer {
         ("copied", .copied(accessibilityOff: true)),
         ("copied-paste-failed", .copied(accessibilityOff: false)),
         ("copied-again", .copiedAgain(detail: "4 lines")),
+        ("format-fixed", .formatFixed(changes: ["Joined 6 wrapped lines", "Table as Markdown"])),
         ("failed", .failed("The screen capture could not be read."))
     ]
 
@@ -110,7 +111,11 @@ enum ScreenRenderer {
         }
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)!
         let yesterdayEvening = Calendar.current.date(bySettingHour: 18, minute: 40, second: 0, of: yesterday)!
+        var fixed = entry("The terminal hands macOS whatever is drawn on the screen, row by row, so a long line arrives broken.",
+                          ago: 40, app: ("com.apple.Terminal", "Terminal"))
+        fixed.formatFix = "Joined 6 wrapped lines · Claude Code marks removed"
         return [
+            fixed,
             entry("npm install @pluck/cli --save-dev && npm run build", ago: 120, app: ("com.apple.Terminal", "Terminal"),
                   capture: CaptureInfo(mode: .terminal, exact: true, monospaced: true, lines: 1)),
             entry("Region\tQ3 revenue\tGrowth\nNorth\t4.2M\t21%\nSouth\t3.1M\t16%\nWest\t2.7M\t17%\nEast\t1.9M\t12%", ago: 14 * 60,
@@ -139,14 +144,15 @@ enum ScreenRenderer {
         }
     }
 
-    @MainActor static func historyModel(empty: Bool = false, paused: Bool = false, confirm: Bool = false) -> HistoryViewModel {
+    @MainActor static func historyModel(empty: Bool = false, paused: Bool = false, confirm: Bool = false, selectFixed: Bool = false) -> HistoryViewModel {
         let model = HistoryViewModel()
         let now = Date()
         let entries = empty ? [] : sampleHistory(now: now)
         let missing = Set(entries.filter { $0.kind == .files }.map(\.id))
         model.listing = HistoryListing.make(entries, filter: .all, now: now) { HistoryRow.make($0, now: now, missingFiles: missing.contains($0.id)) }
         model.totalCount = empty ? 0 : 214
-        model.selectedID = entries.first?.id
+        // The fixed terminal copy is first; select the next one unless the render is about it.
+        model.selectedID = selectFixed ? entries.first?.id : entries.dropFirst().first?.id
         model.paused = paused
         model.pasteTarget = "Notes"
         model.confirmingClear = confirm
@@ -159,6 +165,7 @@ enum ScreenRenderer {
         let suffix = scheme == .dark ? "dark" : "light"
         let shots: [(String, HistoryViewModel, CGSize)] = [
             ("normal", historyModel(), CGSize(width: 720, height: 760)),
+            ("format-fixed", historyModel(selectFixed: true), CGSize(width: 720, height: 760)),
             ("paused", historyModel(paused: true), CGSize(width: 720, height: 760)),
             ("empty", historyModel(empty: true), CGSize(width: 720, height: 520)),
             ("clear-confirm", historyModel(confirm: true), CGSize(width: 720, height: 760))
@@ -177,6 +184,7 @@ enum ScreenRenderer {
         model.openAtLogin = true
         model.showPopup = true
         model.playSound = false
+        model.fixTerminalCopies = true
         model.keys = sampleKeys().compactMapValues { $0 }
         model.saving = true
         model.keepDays = 0
