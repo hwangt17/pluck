@@ -27,6 +27,11 @@ struct FormatContext: Equatable {
     /// Only act on clear signs (Claude Code marks, or tmux found the text): for editors that also
     /// have a terminal (VS Code, Cursor).
     var strict = false
+    /// The rows came from reading a terminal window's pixels (⌥C), not from the terminal's own copy:
+    /// only Claude Code's (Ink's) word wraps are put back, and nothing else changes. No terminal
+    /// wraps (the window's width is measured, so a listing cut at the edge would look wrapped), no
+    /// tables, marks or bullets (the copy shows what the screen showed).
+    var inkWrapsOnly = false
 }
 
 // MARK: - Cell widths
@@ -156,6 +161,7 @@ private struct Fixer {
     }
 
     mutating func run() -> (text: String, changes: [String])? {
+        if context.inkWrapsOnly { return inkWrapsOnly() }
         let framed = stripInputBox()
         chrome = stripChrome() || framed
         tables = convertTables()
@@ -266,6 +272,33 @@ private struct Fixer {
 
     /// The widest rows, the way a terminal wraps: the longest row is the wrap width.
     var maxWidth: Int { rows.filter { !$0.locked }.map(\.width).max() ?? 0 }
+
+    /// Claude Code's word wraps and nothing else, for rows read off the screen. A row that ends at the
+    /// pane's last cell in the middle of a word too long for any row was cut there (a URL, a hash):
+    /// it joins with nothing between.
+    func inkWrapsOnly() -> (text: String, changes: [String])? {
+        guard inkWidthMatches() else { return nil }
+        var joins = [Join](repeating: .none, count: rows.count)
+        for (index, join) in shapeJoins() where join != .none { joins[index] = join }
+        let wraps = wordWrapJoins(skipping: joins).filter { $0.1 != .none }
+        guard !wraps.isEmpty else { return nil }
+        // Ink's rows end wherever the next word didn't fit. Rows that nearly all end at the same last
+        // cell were cut there (ps, htop, less -S, an editor without wrapping): not a wrap.
+        let widest = maxWidth
+        let atEdge = (joins.indices.filter { joins[$0] != .none } + wraps.map(\.0)).filter { rows[$0].width >= widest - 1 }.count
+        guard atEdge < 3 || atEdge * 2 < wraps.count + joins.filter({ $0 != .none }).count else { return nil }
+        let pane = context.paneWidths.max() ?? 0
+        for (index, _) in wraps {
+            let row = rows[index], next = rows[index + 1]
+            let last = row.content.split(separator: " ").last.map { terminalWidth($0) } ?? 0
+            let first = next.content.split(separator: " ").first.map { terminalWidth($0) } ?? 0
+            let cut = row.width >= pane - 1 && last + first > pane - row.indent
+            joins[index] = cut ? .tight(dropIndent: true) : .space
+        }
+        let joined = joins.filter { $0 != .none }.count
+        let output = removeMargin(merge(joins))
+        return (output.joined(separator: "\n"), [joined == 1 ? "Joined 1 wrapped line" : "Joined \(joined) wrapped lines"])
+    }
 
     /// Every row but the first (which the selection may have started inside) sits behind a margin of 2+.
     func hasUniformMargin() -> Bool {

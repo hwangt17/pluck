@@ -1053,9 +1053,9 @@ private func keepingFullRows(_ literal: [OCRLine], corrected: [OCRLine]) -> [OCR
 /// Recognizes a captured image locally and returns pasteboard representations.
 /// `terminal`: the terminal window the capture came from, when known; monospaced rows that a
 /// program (Claude Code) or the terminal wrapped at the window's width are then joined back.
-/// `reportColumns`: the window's width in cells, when `terminal` is given and the text is monospaced.
+/// `reportReflow`: where the text sits in the window, only when its rows were joined back.
 func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow? = nil, reportWords: ([CGRect]) -> Void = { _ in },
-                      reportLines: ([CGRect]) -> Void = { _ in }, reportColumns: (Int) -> Void = { _ in }) throws -> NSPasteboardItem {
+                      reportLines: ([CGRect]) -> Void = { _ in }, reportReflow: (TerminalColumns) -> Void = { _ in }) throws -> NSPasteboardItem {
     var lines = try recognizedLines(in: image)
     let original = lines
     let monospaced = !asTable && isMonospaced(lines)
@@ -1090,9 +1090,11 @@ func recognizeCapture(_ image: CGImage, asTable: Bool, terminal: TerminalWindow?
                 return pasteboardItem(plain: tsv, htmlBody: body, table: true, monospaced: false)
             }
         }
-        if let terminal {
-            if let place = terminalColumns(lines, grid: gridMetrics(lines), window: terminal) { reportColumns(place.columns) }
-            if let reflowed = reflowedTerminalText(lines, window: terminal) {
+        if let terminal, lines.count >= 2 {
+            let grid = gridMetrics(lines)
+            if let place = terminalColumns(lines, grid: grid, window: terminal),
+               let reflowed = reflowedTerminalRows(screenRows(lines, grid: grid), place: place) {
+                reportReflow(place)
                 return pasteboardItem(plain: reflowed, htmlBody: "<pre>\(escapeHTML(reflowed))</pre>", table: false, monospaced: true)
             }
         }
@@ -1224,18 +1226,17 @@ struct TerminalWindow: Equatable {
     var right: CGFloat
 }
 
-/// Where a capture's character grid sits in its terminal window: the window's width in cells and
-/// the window column of the capture's leftmost text.
+/// Where a capture's character grid sits in its terminal window: the window's width in cells, the
+/// window column of the capture's leftmost text, and the window column where the capture ends.
 struct TerminalColumns: Equatable {
     var columns: Int
     var firstColumn: Int
+    var captureEnd: Int
 }
 
 /// The grid's place in the window. A terminal draws its cells from a small inset, under one cell
 /// wide (Terminal, iTerm2, Ghostty, kitty, Alacritty), so the text's leftmost cell is the whole
-/// cells between the window's edge and the text, and the same inset on the right leaves the
-/// window's width in cells. A scroll bar or a window resized between cells only adds space at the
-/// right, which at most overstates the width by a cell or two; CopyFormat's wrap test allows for that.
+/// cells between the window's left edge and the text.
 private func terminalColumns(_ lines: [OCRLine], grid: Grid, window: TerminalWindow) -> TerminalColumns? {
     let cell = grid.charWidth
     guard cell > 0, window.right - window.left > cell * 20 else { return nil }
@@ -1248,23 +1249,36 @@ private func terminalColumns(_ lines: [OCRLine], grid: Grid, window: TerminalWin
     let inset = max(0, offset - CGFloat(first)) * cell
     let columns = Int(((window.right - window.left - 2 * inset) / cell).rounded())
     guard columns >= 20, columns <= 2000 else { return nil }
-    return TerminalColumns(columns: columns, firstColumn: first)
+    let captureEnd = Int(((1 - window.left - inset) / cell).rounded(.down))
+    return TerminalColumns(columns: columns, firstColumn: first, captureEnd: captureEnd)
 }
 
-/// Monospaced rows put back the way a terminal program meant them: the rows at their window
-/// columns go through CopyFormat (Claude Code's word wraps, a terminal's hard wraps). Nil unless
-/// it joined some rows; the text's common indentation goes, as in Pluck's other output.
-private func reflowedTerminalText(_ lines: [OCRLine], window: TerminalWindow) -> String? {
-    guard lines.count >= 2 else { return nil }
-    let grid = gridMetrics(lines)
-    guard let place = terminalColumns(lines, grid: grid, window: window) else { return nil }
+/// Rows of a terminal window (read off its pixels, or the terminal's own text for the same
+/// rectangle) with the lines Claude Code word-wrapped at the window's width joined back. Nil
+/// unless it joined some; then the text's common indentation goes, as in Pluck's other output.
+/// Only Claude Code's wraps (`inkWrapsOnly`): a row that merely reaches the edge proves nothing
+/// when the width was measured, so rows cut by a capture that stops short of the window's edge,
+/// rows beside another pane, and listings cut at the edge stay as they are.
+func reflowedTerminalRows(_ screen: [String], place: TerminalColumns) -> String? {
+    guard screen.filter({ !$0.allSatisfy { $0 == " " } }).count >= 2 else { return nil }
     let margin = String(repeating: " ", count: place.firstColumn)
-    let rows = screenRows(lines, grid: grid).map { $0.isEmpty ? $0 : margin + $0 }
+    let rows = screen.map { $0.allSatisfy { $0 == " " } ? "" : margin + $0 }
     // A row past the window's edge means the grid or the window was misread.
     let widest = rows.map { terminalWidth($0) }.max() ?? 0
     guard widest <= place.columns + 1 else { return nil }
+    // The capture stops short of the window's edge and the text reaches it: rows may be cut by
+    // the selection, not wrapped.
+    if place.captureEnd < place.columns - 1, widest >= place.captureEnd - 2 { return nil }
+    // Columns of spaces inside a row: a pane or column beside this text (tmux, a split, a sidebar).
+    if rows.contains(where: { row in
+        let content = row.drop { $0 == " " }
+        return content.trimmingCharacters(in: .whitespaces).contains("   ") || content.contains { "│┃║".contains($0) }
+    }) { return nil }
+    // A bar at the same column on several rows: a pane border read as `|`.
+    let bars = rows.flatMap { row in row.enumerated().filter { $0.element == "|" }.map(\.offset) }
+    if Dictionary(grouping: bars, by: { $0 }).values.contains(where: { $0.count >= 2 }) { return nil }
     let columns = max(place.columns, widest)
-    guard let fix = CopyFormat.fix(rows.joined(separator: "\n"), context: FormatContext(paneWidths: [columns])),
+    guard let fix = CopyFormat.fix(rows.joined(separator: "\n"), context: FormatContext(paneWidths: [columns], inkWrapsOnly: true)),
           fix.changes.contains(where: { $0.hasPrefix("Joined ") }) else { return nil }
     let fixed = fix.text.components(separatedBy: "\n")
     let indent = fixed.filter { !$0.allSatisfy { $0 == " " } }.map { $0.prefix { $0 == " " }.count }.min() ?? 0

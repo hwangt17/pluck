@@ -489,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let front = NSWorkspace.shared.frontmostApplication
         let app = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front?.localizedName
         busy = true
+        // AppKit's scroller settings are read here, on the main thread; the capture runs on another.
+        legacyScrollerWidth = NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
         readingTable = kind == .table || kind == .markdown
         if kind != .fullScreen { glyph.update { $0.beginSelecting() } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -654,6 +656,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let recognized: String
     }
 
+    /// Scroll bars that always show take this much of a terminal window's right side (set when a capture starts).
+    private var legacyScrollerWidth: CGFloat = 0
+
     private struct TextCapture {
         let item: NSPasteboardItem
         /// The app's own text (Accessibility), not a reading of the pixels.
@@ -673,13 +678,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let recordLines: ([CGRect]) -> Void = { lineBoxes = $0 }
         // Copy Text over a terminal: rows Claude Code or the terminal wrapped at the window's width go back together.
         let terminal = kind == .text ? terminalWindow(around: url) : nil
-        var terminalColumns: Int?
+        var reflow: TerminalColumns?
         let optical: NSPasteboardItem
         do {
             optical = (kind == .terminal || kind == .exactTerminal)
                 ? try recognizeTerminalCapture(image, reportLines: recordLines)
                 : try recognizeCapture(image, asTable: kind == .table || kind == .markdown, terminal: terminal, reportWords: { wordBoxes = $0 },
-                                       reportLines: recordLines, reportColumns: { terminalColumns = $0 })
+                                       reportLines: recordLines, reportReflow: { reflow = $0 })
         } catch RecognitionError.noText {
             // Vision may return no observation for a single period or semicolon.
             guard kind == .text || kind == .terminal || kind == .exactTerminal, AXIsProcessTrusted(),
@@ -753,11 +758,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let preformatted = optical.data(forType: .html).map { String(decoding: $0, as: UTF8.self).contains("<body><pre>") } ?? false
         let code = kind == .terminal || preformatted
         if let nativeText {
-            // The app's own rows, wrapped the same way: the same fix, with the width the pixels gave.
-            if let terminalColumns, let value = nativeText.string(forType: .string),
-               let fix = CopyFormat.fix(value, context: FormatContext(paneWidths: [terminalColumns])),
-               fix.changes.contains(where: { $0.hasPrefix("Joined ") }) {
-                return TextCapture(item: preformattedItem(fix.text), exact: true, monospaced: true)
+            // The pixels' rows were Claude Code's word wraps: the app's own rows get the same joins, in the
+            // same place in the window. Rearranged, so not the app's text as it was.
+            if let reflow, let value = nativeText.string(forType: .string) {
+                var rows = value.components(separatedBy: "\n").map { CopyFormat.trimTrailing($0) }
+                let indent = rows.filter { !$0.isEmpty }.map { $0.prefix { $0 == " " }.count }.min() ?? 0
+                rows = rows.map { String($0.dropFirst(min(indent, $0.prefix { $0 == " " }.count))) }
+                if let joined = reflowedTerminalRows(rows, place: reflow) {
+                    return TextCapture(item: preformattedItem(joined), exact: false, monospaced: true)
+                }
             }
             return TextCapture(item: nativeText, exact: true, monospaced: code)
         }
@@ -772,8 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let window = windowUnder(rect, windows: list, excluding: ProcessInfo.processInfo.processIdentifier),
               TerminalCopy.isTerminal(NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier) else { return nil }
         // Scroll bars that always show take their width from the window's right side.
-        let scroller = NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
-        return terminalWindowPlace(window: window.bounds, capture: rect, rightChrome: scroller)
+        return terminalWindowPlace(window: window.bounds, capture: rect, rightChrome: legacyScrollerWidth)
     }
 
     private enum CaptureError: LocalizedError {
