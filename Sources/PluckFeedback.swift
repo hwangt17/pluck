@@ -83,8 +83,17 @@ struct HUDCard: Equatable {
     /// A progress card stays until the result replaces it.
     var stays = false
 
-    /// 1.5 s; 4 s when there's a button to reach.
-    var duration: TimeInterval { button == nil ? 1.5 : 4 }
+    /// Successes and progress show only the hen (with the card's one button, if it has one): the hen
+    /// popping up by the pointer is the sign it worked. Problems keep the card, since they need words.
+    var compact: Bool { isSuccess || stays }
+    /// The hen a compact pop-up shows: the card's own head, else happy (or plain while reading).
+    var mood: HenMood {
+        if case .head(let mood) = icon { return mood }
+        return stays ? .normal : .happy
+    }
+
+    /// The hen alone: 1.4 s (its pop settles in about 0.7 s). A card: 1.5 s. 4 s when there's a button to reach.
+    var duration: TimeInterval { button != nil ? 4 : compact ? 1.4 : 1.5 }
 
     static func card(for report: PluckReport) -> HUDCard {
         switch report {

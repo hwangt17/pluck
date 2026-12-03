@@ -17,7 +17,8 @@ import AppKit
     static func cards() {
         let exact = HUDCard.card(for: .text(lines: 4, exact: true, codeLike: false, app: "Safari"))
         precondition(exact.eyebrow == "Plucked · ✓ exact" && exact.number == "4 lines" && exact.sub == "From Safari")
-        precondition(exact.icon == .head(.happy) && exact.button == nil && exact.isSuccess && exact.duration == 1.5)
+        precondition(exact.icon == .head(.happy) && exact.button == nil && exact.isSuccess && exact.duration == 1.4)
+        precondition(exact.compact && exact.mood == .happy, "a success is just the hen")
 
         // Exact text is trusted even when it looks like code.
         precondition(HUDCard.card(for: .text(lines: 2, exact: true, codeLike: true, app: nil)).button == nil)
@@ -26,6 +27,16 @@ import AppKit
         let pixels = HUDCard.card(for: .text(lines: 12, exact: false, codeLike: true, app: "Terminal"))
         precondition(pixels.eyebrow == "From pixels · check it" && pixels.tone == .warn && pixels.number == "12 lines")
         precondition(pixels.button == .showText && pixels.duration == 4 && pixels.isSuccess)
+        precondition(pixels.compact && pixels.mood == .up, "the hen looks up, with its Show text button")
+        precondition(HUDCard.card(for: .table(rows: 2, columns: 2, markdown: false)).mood == .happy, "tables get the happy hen too")
+        let readingPop = HUDCard.card(for: .reading(table: false))
+        precondition(readingPop.compact && readingPop.mood == .normal)
+        for problem in [PluckReport.noText, .noScreenAccess, .needsAccessibility, .failed("x"), .exactUnavailable(reason: "x"), .copied(accessibilityOff: true)] {
+            precondition(!HUDCard.card(for: problem).compact, "problems keep the card: they need words")
+        }
+        precondition(HUDCard.card(for: .noText).duration == 1.5)
+        precondition(HUDCard.card(for: .formatFixed(changes: ["x"])).compact, "a format fix is the hen with Undo")
+        precondition(HUDWindowContent.room(for: exact) == 12 && HUDWindowContent.room(for: HUDCard.card(for: .noText)) == 28)
 
         let prose = HUDCard.card(for: .text(lines: 1, exact: false, codeLike: false, app: "Preview"))
         precondition(prose.eyebrow == "Plucked" && prose.number == "1 line" && prose.button == nil)

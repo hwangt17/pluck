@@ -280,18 +280,75 @@ struct HUDView: View {
     }
 }
 
-/// The card with room for its soft shadow, as the pop-up window shows it.
-struct HUDWindowContent: View {
+/// The small pop-up for successes and progress: just the hen, popping up by the pointer, plus the
+/// card's button (Undo, Show text) when it has one. No card around it.
+struct HenPop: View {
     @Environment(\.colorScheme) private var scheme
-    static let shadowRoom: CGFloat = 28
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var card: HUDCard
     var onButton: (HUDButton) -> Void = { _ in }
+    @State private var shown: Bool
+
+    /// `animated`: start small and pop up (the live pop-up); false draws it at rest (rendered screens).
+    init(card: HUDCard, animated: Bool = false, onButton: @escaping (HUDButton) -> Void = { _ in }) {
+        self.card = card
+        self.onButton = onButton
+        _shown = State(initialValue: !animated)
+    }
 
     var body: some View {
-        HUDView(card: card, onButton: onButton)
-            .compositingGroup()
-            .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.22), radius: 18, y: 10)
-            .padding(Self.shadowRoom)
+        let up = shown || reduceMotion
+        HStack(spacing: 8) {
+            HenHead(mood: card.mood, width: 40)
+                .shadow(color: .black.opacity(scheme == .dark ? 0.55 : 0.2), radius: 5, y: 3)
+                .scaleEffect(up ? 1 : 0.35, anchor: .bottom)
+                .offset(y: up ? 0 : 8)
+                .opacity(up ? 1 : 0)
+            if card.stays {
+                ProgressView().controlSize(.small).opacity(up ? 1 : 0)
+            }
+            if let button = card.button {
+                Button { onButton(button) } label: {
+                    PluckButtonLabel(title: button.title, stretch: false)
+                }
+                .buttonStyle(.plain)
+                .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.18), radius: 6, y: 3)
+                .opacity(up ? 1 : 0)
+            }
+        }
+        .onAppear {
+            guard !shown else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { shown = true }
+        }
+        // With a button, its own title stays in what VoiceOver reads; the pop-up's announcement says the rest.
+        .accessibilityElement(children: card.button == nil ? .ignore : .contain)
+        .accessibilityLabel(card.eyebrow)
+    }
+}
+
+/// The pop-up as its window shows it: the hen alone for successes and progress, the card (with room
+/// for its soft shadow) for problems.
+struct HUDWindowContent: View {
+    @Environment(\.colorScheme) private var scheme
+    var card: HUDCard
+    /// Set by the live pop-up, a new value per pop-up so the hen pops up again; nil draws it at rest.
+    var token: Int? = nil
+    var onButton: (HUDButton) -> Void = { _ in }
+
+    /// Space around the visible pop-up for its shadow.
+    static func room(for card: HUDCard) -> CGFloat { card.compact ? 12 : 28 }
+
+    var body: some View {
+        if card.compact {
+            HenPop(card: card, animated: token != nil, onButton: onButton)
+                .id(token ?? 0)
+                .padding(Self.room(for: card))
+        } else {
+            HUDView(card: card, onButton: onButton)
+                .compositingGroup()
+                .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.22), radius: 18, y: 10)
+                .padding(Self.room(for: card))
+        }
     }
 }
 

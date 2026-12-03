@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The pop-up card by the pointer. Never takes focus, shows on the active Space (also over
+/// The pop-up by the pointer (the hen alone for successes, a card for problems). Never takes focus, shows on the active Space (also over
 /// full-screen apps), goes away after `HUDCard.duration`; hovering a card with a button keeps it up.
 final class PluckHUD {
     var onButton: (HUDButton) -> Void = { _ in }
@@ -10,16 +10,20 @@ final class PluckHUD {
     private var dismissal: DispatchWorkItem?
     private(set) var card: HUDCard?
     private var generation = 0
+    /// Changes when the hen should pop up again (see `HUDWindowContent.token`).
+    private var popToken = 0
 
     var isShowingProgress: Bool { panel?.isVisible == true && card?.stays == true }
 
     /// `pointer` and `avoid` (the selection, if known) in Cocoa screen coordinates.
     func show(_ card: HUDCard, pointer: CGPoint = NSEvent.mouseLocation, avoid: CGRect? = nil) {
+        // A progress pop-up updated in place (Reading… → table found) keeps its hen up; anything else pops a new one.
+        if !(card.stays && self.card?.stays == true && panel?.isVisible == true) { popToken += 1 }
         self.card = card
         generation += 1
         let panel = self.panel ?? makePanel()
         self.panel = panel
-        let content = HUDWindowContent(card: card) { [weak self] button in
+        let content = HUDWindowContent(card: card, token: popToken) { [weak self] button in
             self?.hide()
             self?.onButton(button)
         }
@@ -32,7 +36,7 @@ final class PluckHUD {
         hosting = host
         panel.contentView = host
         let size = measuredSize(host.rootView)
-        let room = HUDWindowContent.shadowRoom
+        let room = HUDWindowContent.room(for: card)
         let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
         let cardSize = CGSize(width: size.width - room * 2, height: size.height - room * 2)
         let origin = hudOrigin(size: cardSize, pointer: pointer, visible: screen.visibleFrame, avoid: avoid)
