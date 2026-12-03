@@ -68,6 +68,17 @@ import AppKit
                 precondition(text.contains(number), "\(font.fontName) 1x lost \(number): \(text)")
             }
         }
+        // Real 8s at the same small sizes stay 8s (a small 8's counters stack; only a slash splits them sideways).
+        let eights = ["(8, 18) 8858", "listen on 8888 and 88", "since v8.8.1 and 1.88%", "hash 8f88a8 at the end"]
+        for font in [NSFont(name: "Menlo-Regular", size: 11)!, NSFont(name: "Menlo-Regular", size: 10)!, NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                     NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)] {
+            for dark in [true, false] {
+                let text = try recognizeCapture(render(eights, font: font, scale: 1, dark: dark), asTable: false).string(forType: .string) ?? ""
+                for number in ["8858", "8888", "v8.8.1", "1.88%", "8f88a8"] {
+                    precondition(text.contains(number), "\(font.fontName) \(Int(font.pointSize)) 1x \(dark ? "dark" : "light") lost \(number): \(text)")
+                }
+            }
+        }
         // Danish prose keeps Ø and ø.
         for scale: CGFloat in [1, 2] {
             let prose = try recognizeCapture(render(["Ørsted og Søren går til Østerbro."], font: NSFont.systemFont(ofSize: 14), scale: scale), asTable: false)
