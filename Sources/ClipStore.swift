@@ -49,11 +49,14 @@ struct ClipEntry: Codable {
     var source: ClipSource?
     /// How Pluck captured it, when Pluck did. Missing in older entries and in other apps' copies.
     var capture: CaptureInfo?
+    /// A terminal copy whose format Pluck fixed: what changed ("Joined 6 wrapped lines · table").
+    /// The copy as it was is kept in the item data under `ClipStore.originalType`.
+    var formatFix: String?
     /// Lowercased, precomposed UTF-8 of the preview. Built once, never persisted.
     private(set) var searchKey: [UInt8] = []
 
     private enum CodingKeys: String, CodingKey {
-        case id, date, kind, preview, key, byteCount, types, inlineItems, source, capture
+        case id, date, kind, preview, key, byteCount, types, inlineItems, source, capture, formatFix
     }
 
     init(id: UUID = UUID(), date: Date, kind: ClipKind, preview: String, key: String, byteCount: Int,
@@ -81,6 +84,7 @@ struct ClipEntry: Codable {
                   // Optional, and ignored when unreadable, so an index from any build still loads.
                   source: (try? c.decodeIfPresent(ClipSource.self, forKey: .source)) ?? nil,
                   capture: (try? c.decodeIfPresent(CaptureInfo.self, forKey: .capture)) ?? nil)
+        formatFix = (try? c.decodeIfPresent(String.self, forKey: .formatFix)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -95,6 +99,7 @@ struct ClipEntry: Codable {
         try c.encodeIfPresent(inlineItems, forKey: .inlineItems)
         try c.encodeIfPresent(source, forKey: .source)
         try c.encodeIfPresent(capture, forKey: .capture)
+        try c.encodeIfPresent(formatFix, forKey: .formatFix)
     }
 
     /// Short text for a history row.
@@ -152,10 +157,24 @@ final class ClipStore {
     static let largeThreshold = 256 * 1024
     static let entryCap = 64 * 1024 * 1024
     static let previewLimit = 8000
+    /// On Pluck's own writes of a fixed (or un-fixed) copy, so it is never fixed again.
+    static let reformattedType = "local.pluck.reformatted"
+    /// In a fixed entry's item data: the copy as it was. Never written to the pasteboard by `restore`.
+    static let originalType = "local.pluck.original"
 
     let settings: HistorySettings
     let directory: URL
     var saveDelay: TimeInterval = 0.5
+
+    /// Fixes a terminal copy's format: (text, strict) → fix. Runs on `fixQueue`. Nil: the feature is off.
+    var copyFixer: ((String, Bool) -> FormatFix?)?
+    /// The "Fix copies from the terminal" setting, read on the main thread for each copy.
+    var fixEnabled: () -> Bool = { true }
+    /// Where `copyFixer` runs; nil runs it inline (tests).
+    var fixQueue: DispatchQueue? = DispatchQueue(label: "Pluck.ClipStore.fix", qos: .userInitiated)
+    /// After a fixed copy went on the clipboard: the history entry (nil while history is paused), the
+    /// fix and the copy as it was.
+    var onReformat: ((ClipEntry?, FormatFix, String) -> Void)?
     private(set) var entries: [ClipEntry] = []
 
     private let board: NSPasteboard
@@ -167,6 +186,7 @@ final class ClipStore {
     private let appName: (String) -> String?
     private let io = DispatchQueue(label: "Pluck.ClipStore.io", qos: .utility)
     private var timer: Timer?
+    private var fastPolling = false
     private var change: Int
     private var pendingSave: DispatchWorkItem?
 
@@ -198,12 +218,27 @@ final class ClipStore {
 
     // MARK: Polling
 
+    /// Every 0.5 s; every 0.1 s while a terminal is in front, so a quick ⌘C ⌘V gets the fixed text.
+    var pollInterval: TimeInterval { fastPolling ? 0.1 : 0.5 }
+
     func start() {
         guard timer == nil else { return }
         change = board.changeCount
-        let poll = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.captureNow() }
+        let poll = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in self?.captureNow() }
         RunLoop.main.add(poll, forMode: .common)
         timer = poll
+    }
+
+    /// Reading the change count is cheap, so the fast interval costs next to nothing.
+    func setFastPolling(_ fast: Bool) {
+        guard fast != fastPolling else { return }
+        fastPolling = fast
+        guard let running = timer else { return }
+        running.invalidate()
+        timer = nil
+        let version = change
+        start()
+        change = version  // a copy made just before the switch is still picked up
     }
 
     func stop() {
@@ -212,10 +247,11 @@ final class ClipStore {
     }
 
     /// Records the clipboard if it changed since the last look. `capture` describes the copy when
-    /// Pluck itself just made it (same main-thread turn as the write). Returns the entry this call
-    /// added, or nil when nothing was recorded (unchanged, paused, skipped or ignored).
+    /// Pluck itself just made it (same main-thread turn as the write); `ownWrite` marks any write of
+    /// Pluck's own (never fixed). Returns the entry this call added, or nil when nothing was recorded
+    /// (unchanged, paused, skipped or ignored). A terminal copy is recorded as it is, then fixed.
     @discardableResult
-    func captureNow(capture: CaptureInfo? = nil) -> ClipEntry? {
+    func captureNow(capture: CaptureInfo? = nil, ownWrite: Bool = false) -> ClipEntry? {
         let version = board.changeCount
         guard change != version else { return nil }
         change = version
@@ -264,7 +300,78 @@ final class ClipStore {
         }
         entry.source = source
         insert(entry, blob: blob)
+        if !tooBig, capture == nil, !ownWrite, copyFixer != nil, copies.count == 1,
+           let data = copies[0][NSPasteboard.PasteboardType.string.rawValue], let text = String(data: data, encoding: .utf8),
+           let kind = TerminalCopy.kind(bundleID: sourceID, types: allTypes, itemCount: originals.count, textBytes: data.count),
+           fixEnabled() {
+            scheduleFix(text, strict: kind == .editor, version: version, entryID: entry.id)
+        }
         return entries.first { $0.id == entry.id }
+    }
+
+    // MARK: Fixing terminal copies
+
+    private func scheduleFix(_ text: String, strict: Bool, version: Int, entryID: UUID) {
+        guard let fixer = copyFixer else { return }
+        guard let queue = fixQueue else {
+            if let fix = fixer(text, strict) { applyFix(fix, original: text, version: version, entryID: entryID) }
+            return
+        }
+        queue.async { [weak self] in
+            guard let fix = fixer(text, strict) else { return }
+            DispatchQueue.main.async { self?.applyFix(fix, original: text, version: version, entryID: entryID) }
+        }
+    }
+
+    /// Puts the fixed text on the clipboard, unless something else was copied meanwhile, and turns the
+    /// history entry into the fixed one (same id and date) that keeps the original.
+    private func applyFix(_ fix: FormatFix, original: String, version: Int, entryID: UUID) {
+        guard board.changeCount == version, write(fix.text) else { return }
+        var fixed: ClipEntry?
+        if let index = entries.firstIndex(where: { $0.id == entryID }) {
+            let old = entries[index]
+            let items = [[NSPasteboard.PasteboardType.string.rawValue: Data(fix.text.utf8), Self.originalType: Data(original.utf8)]]
+            if var made = Self.makeEntry(items: items, date: old.date, id: old.id) {
+                made.entry.source = old.source
+                made.entry.formatFix = fix.summary
+                let duplicates = entries.filter { $0.key == made.entry.key && $0.id != old.id }
+                entries.removeAll { $0.key == made.entry.key && $0.id != old.id }
+                if let position = entries.firstIndex(where: { $0.id == old.id }) { entries[position] = made.entry }
+                // The old blob (if any) goes first; the io queue keeps the order.
+                removeBlobs(of: [old] + duplicates)
+                if let blob = made.blob {
+                    let url = blobURL(made.entry.id), folder = blobDirectory
+                    io.async {
+                        do { try Self.writeBlob(blob, to: url, folder: folder) }
+                        catch { NSLog("Pluck could not save a clipboard history item: %@", error.localizedDescription) }
+                    }
+                }
+                scheduleSave()
+                fixed = made.entry
+            }
+        }
+        onReformat?(fixed, fix, original)
+    }
+
+    /// Writes plain text marked as Pluck's own, so it's neither recorded again nor fixed again.
+    @discardableResult
+    func write(_ text: String) -> Bool {
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType(Self.reformattedType))
+        board.clearContents()
+        let written = board.writeObjects([item])
+        change = board.changeCount
+        return written
+    }
+
+    /// Puts a fixed entry's original text back on the clipboard (⌥↩ in History) and moves it to the top.
+    @discardableResult
+    func restoreOriginal(_ entry: ClipEntry) -> Bool {
+        guard entry.formatFix != nil, let data = items(for: entry)?.first?[Self.originalType],
+              let text = String(data: data, encoding: .utf8), write(text) else { return false }
+        moveToTop(entry.id)
+        return true
     }
 
     /// Pluck's bundle ids (this build and the ScreenCopy name).
@@ -315,20 +422,23 @@ final class ClipStore {
         guard let stored = items(for: entry), !stored.isEmpty else { return false }
         let items = stored.map { formats -> NSPasteboardItem in
             let item = NSPasteboardItem()
-            for (type, data) in formats { item.setData(data, forType: .init(type)) }
+            for (type, data) in formats where type != Self.originalType { item.setData(data, forType: .init(type)) }
             return item
         }
         board.clearContents()
         let written = board.writeObjects(items)
         change = board.changeCount
         guard written else { return false }
-        if let index = entries.firstIndex(where: { $0.id == entry.id }) {
-            var moved = entries.remove(at: index)
-            moved.date = now()
-            entries.insert(moved, at: 0)
-            scheduleSave()
-        }
+        moveToTop(entry.id)
         return true
+    }
+
+    private func moveToTop(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var moved = entries.remove(at: index)
+        moved.date = now()
+        entries.insert(moved, at: 0)
+        scheduleSave()
     }
 
     func delete(_ id: UUID) {
@@ -641,5 +751,47 @@ final class ClipStore {
         } catch {
             NSLog("Pluck could not move unreadable clipboard history aside: %@", error.localizedDescription)
         }
+    }
+}
+
+// MARK: - Which copies get fixed
+
+/// Which copies "Fix copies from the terminal" looks at.
+enum TerminalCopy {
+    enum Kind: Equatable {
+        /// A terminal: always looked at.
+        case terminal
+        /// An editor with a terminal (VS Code, Cursor): plain text only, and fixed only on clear signs.
+        case editor
+    }
+
+    static let terminalBundleIDs: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
+        "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"
+    ]
+    static let editorBundleIDs: Set<String> = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"]
+    /// Plain text and the source tag: all an editor's terminal puts on the clipboard.
+    static let plainTypes: Set<String> = [
+        "public.utf8-plain-text", "NSStringPboardType", "public.utf16-plain-text", "public.utf16-external-plain-text",
+        "com.apple.traditional-mac-plain-text", ClipStore.sourceType
+    ]
+    /// Files, images, links and attachments: never touched. (Terminal.app's ⌘C adds RTF of the same
+    /// text, and some terminals add HTML: a terminal's rich text is just its styling, so it may go.)
+    static let blockingTypes: Set<String> = [
+        "public.file-url", "NSFilenamesPboardType", "public.url", "Apple URL pasteboard type", "public.png", "public.tiff",
+        "NeXT TIFF v4.0 pasteboard type", "public.jpeg", "com.adobe.pdf", "Apple PDF pasteboard type", "public.rtfd",
+        "com.apple.flat-rtfd", "NeXT RTFD pasteboard type", "com.apple.webarchive", ClipStore.reformattedType
+    ]
+
+    static func isTerminal(_ bundleID: String?) -> Bool { bundleID.map(terminalBundleIDs.contains) ?? false }
+
+    /// `types`: every type on the pasteboard. Nil when the copy is left alone.
+    static func kind(bundleID: String?, types: Set<String>, itemCount: Int, textBytes: Int) -> Kind? {
+        guard let bundleID, itemCount == 1, textBytes > 0, textBytes <= CopyFormat.maxBytes,
+              types.contains("public.utf8-plain-text"), types.isDisjoint(with: blockingTypes),
+              types.isDisjoint(with: ClipStore.skipMarkers) else { return nil }
+        if terminalBundleIDs.contains(bundleID) { return .terminal }
+        if editorBundleIDs.contains(bundleID), types.isSubset(of: plainTypes) { return .editor }
+        return nil
     }
 }

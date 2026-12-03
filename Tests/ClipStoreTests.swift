@@ -406,6 +406,139 @@ private final class TIFFPromise: NSObject, NSPasteboardItemDataProvider {
             check(!f.files().contains { $0.hasPrefix("Index-corrupt") }, "not moved aside as corrupt")
         }
 
+        let wrapped = "⏺ The terminal hands macOS whatever is drawn on the screen, row by\n  row, so a long line arrives broken."
+        let wrappedFixed = "The terminal hands macOS whatever is drawn on the screen, row by row, so a long line arrives broken."
+        let rtf = "{\\rtf1\\ansi {\\fonttbl\\f0 Menlo;} \\f0 text}"
+
+        try test("a terminal copy is recorded, fixed on the clipboard and keeps its original") { f in
+            f.frontmost = "com.apple.Terminal"
+            let store = f.makeStore()
+            store.fixQueue = nil
+            store.copyFixer = { text, strict in CopyFormat.fix(text, context: FormatContext(strict: strict)) }
+            var reported: [(ClipEntry?, FormatFix, String)] = []
+            store.onReformat = { reported.append(($0, $1, $2)) }
+            // Terminal.app's ⌘C carries RTF of the same text: it's only styling, so it goes.
+            f.copyText(wrapped, rtf: rtf)
+            let recorded = store.captureNow()
+            check(f.board.string(forType: .string) == wrappedFixed, "the clipboard holds the fixed text")
+            let types = Set((f.board.types ?? []).map(\.rawValue))
+            check(types.contains(ClipStore.reformattedType) && !types.contains("public.rtf"), "marked as Pluck's, no stale RTF: \(types)")
+            check(store.entries.count == 1, "one entry, not two")
+            let entry = store.entries[0]
+            check(entry.id == recorded?.id && entry.preview == wrappedFixed, "the entry became the fixed text")
+            check(entry.formatFix == "Joined 1 wrapped line · Claude Code marks", "what changed: \(entry.formatFix ?? "nil")")
+            check(entry.source?.bundleID == "com.apple.Terminal", "source kept")
+            let original = store.items(for: entry)?.first?[ClipStore.originalType].flatMap { String(data: $0, encoding: .utf8) }
+            check(original == wrapped, "the original is kept")
+            check(reported.count == 1 && reported.first?.2 == wrapped && reported.first?.0?.id == entry.id, "reported once")
+            check(store.captureNow() == nil, "Pluck's own write isn't recorded again")
+            // ↩ in History: the fixed text, without the private original type.
+            f.copyText("something else")
+            store.captureNow()
+            check(store.restore(entry), "restore")
+            let restoredTypes = Set((f.board.types ?? []).map(\.rawValue))
+            check(f.board.string(forType: .string) == wrappedFixed && !restoredTypes.contains(ClipStore.originalType),
+                  "restore pastes the fixed text and never the private type: \(restoredTypes)")
+            // ⌥↩: the original, marked so it isn't fixed again.
+            f.copyText("another")
+            store.captureNow()
+            check(store.restoreOriginal(store.entries.first { $0.formatFix != nil }!), "restore original")
+            check(f.board.string(forType: .string) == wrapped, "the original is on the clipboard")
+            check(store.captureNow() == nil && store.entries[0].formatFix != nil, "no new entry; the fixed one moved to the top")
+            check(reported.count == 1, "the original isn't fixed again")
+            check(store.restoreOriginal(store.entries.first { $0.formatFix == nil }!) == false, "an unfixed entry has no original")
+            store.flush()
+            let reopened = f.makeStore()
+            check(reopened.entries.contains { $0.formatFix == entry.formatFix && $0.preview == wrappedFixed }, "the fix note survives a reload")
+        }
+
+        try test("the same copy twice keeps one fixed entry") { f in
+            f.frontmost = "com.googlecode.iterm2"
+            let store = f.makeStore()
+            store.fixQueue = nil
+            store.copyFixer = { text, _ in CopyFormat.fix(text) }
+            f.copyText(wrapped)
+            store.captureNow()
+            f.clock += 1
+            f.copyText(wrapped)
+            store.captureNow()
+            check(store.entries.count == 1 && store.entries[0].formatFix != nil, "deduped on the fixed text: \(store.entries.count)")
+        }
+
+        try test("copies that are left alone") { f in
+            let store = f.makeStore()
+            store.fixQueue = nil
+            var asked = 0
+            store.copyFixer = { text, _ in asked += 1; return CopyFormat.fix(text) }
+            func attempt(_ app: String?, enabled: Bool = true, own: Bool = false, capture: CaptureInfo? = nil, _ setup: (NSPasteboardItem) -> Void) -> Bool {
+                f.frontmost = app
+                store.fixEnabled = { enabled }
+                f.clock += 1
+                f.copy(setup)
+                store.captureNow(capture: capture, ownWrite: own)
+                return f.board.string(forType: .string) != wrapped && f.board.string(forType: .string) != nil
+            }
+            let plain: (NSPasteboardItem) -> Void = { $0.setString(wrapped, forType: .string) }
+            check(!attempt("com.apple.TextEdit", plain), "an app that isn't a terminal")
+            check(!attempt("com.apple.Terminal", enabled: false, plain), "the setting is off")
+            check(!attempt("com.apple.Terminal", own: true, plain), "Pluck's own write (Copy read text, Undo)")
+            check(!attempt("com.apple.Terminal", capture: CaptureInfo(mode: .terminal, exact: true), plain), "Pluck's own capture")
+            check(!attempt("com.apple.Terminal") { $0.setString(wrapped, forType: .string); $0.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")) },
+                  "a concealed copy")
+            check(!attempt("com.apple.Terminal") { $0.setString(wrapped, forType: .string); $0.setString("file:///tmp/a", forType: .fileURL) }, "with files")
+            check(!attempt("com.microsoft.VSCode") { $0.setString(wrapped, forType: .string); $0.setString("<b>x</b>", forType: .html) },
+                  "VS Code's editor (rich text)")
+            check(asked == 0, "the fixer wasn't even asked: \(asked)")
+            check(attempt("com.microsoft.VSCode", plain), "VS Code's terminal with Claude Code's marks is fixed")
+            check(attempt("com.apple.Terminal", plain), "and Terminal")
+            f.settings.historyPaused = true
+            f.copy(plain)
+            check(store.captureNow() == nil && f.board.string(forType: .string) == wrapped, "paused history: nothing is read")
+        }
+
+        try test("a copy made while the fix runs wins") { f in
+            f.frontmost = "com.apple.Terminal"
+            let store = f.makeStore()
+            store.fixQueue = DispatchQueue(label: "ClipStoreTests.fix")
+            store.copyFixer = { text, _ in Thread.sleep(forTimeInterval: 0.05); return CopyFormat.fix(text) }
+            var reported = 0
+            store.onReformat = { _, _, _ in reported += 1 }
+            f.copyText(wrapped)
+            store.captureNow()
+            f.copyText("newer copy")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            check(f.board.string(forType: .string) == "newer copy" && reported == 0, "the newer copy stays")
+            f.copyText(wrapped)
+            store.captureNow()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            check(f.board.string(forType: .string) == wrappedFixed && reported == 1, "an untouched copy is fixed off the main thread")
+        }
+
+        try test("which copies are looked at") { _ in
+            let plain: Set<String> = ["public.utf8-plain-text"]
+            check(TerminalCopy.kind(bundleID: "com.apple.Terminal", types: plain.union(["public.rtf"]), itemCount: 1, textBytes: 10) == .terminal, "Terminal with RTF")
+            check(TerminalCopy.kind(bundleID: "com.mitchellh.ghostty", types: plain.union(["public.html"]), itemCount: 1, textBytes: 10) == .terminal, "Ghostty with HTML")
+            check(TerminalCopy.kind(bundleID: "com.todesktop.230313mzl4w4u92", types: plain.union([ClipStore.sourceType]), itemCount: 1, textBytes: 10) == .editor, "Cursor, plain")
+            check(TerminalCopy.kind(bundleID: "com.microsoft.VSCode", types: plain.union(["vscode-editor-data"]), itemCount: 1, textBytes: 10) == nil, "VS Code's editor")
+            check(TerminalCopy.kind(bundleID: "com.apple.Terminal", types: plain, itemCount: 2, textBytes: 10) == nil, "two items")
+            check(TerminalCopy.kind(bundleID: "com.apple.Terminal", types: plain, itemCount: 1, textBytes: 256 * 1024 + 1) == nil, "over 256 KB")
+            check(TerminalCopy.kind(bundleID: "com.apple.Terminal", types: plain.union([ClipStore.reformattedType]), itemCount: 1, textBytes: 10) == nil, "already Pluck's")
+            check(TerminalCopy.kind(bundleID: "com.apple.Terminal", types: plain.union(["org.nspasteboard.TransientType"]), itemCount: 1, textBytes: 10) == nil, "transient")
+            check(TerminalCopy.kind(bundleID: "com.apple.Terminal", types: ["public.rtf"], itemCount: 1, textBytes: 10) == nil, "no plain text")
+            check(TerminalCopy.kind(bundleID: nil, types: plain, itemCount: 1, textBytes: 10) == nil, "unknown app")
+        }
+
+        try test("polling speeds up while a terminal is in front") { f in
+            let store = f.makeStore()
+            check(store.pollInterval == 0.5, "half a second normally")
+            store.setFastPolling(true)
+            check(store.pollInterval == 0.1, "a tenth while a terminal is in front")
+            store.start()
+            store.setFastPolling(false)
+            check(store.pollInterval == 0.5, "back to half a second")
+            store.stop()
+        }
+
         if failures > 0 {
             print("ClipStoreTests: \(failures) failure(s)")
             exit(1)
