@@ -30,6 +30,36 @@ struct RecognitionTests {
         return image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
     }
     static func text(_ item: NSPasteboardItem) -> String { item.string(forType: .string) ?? "" }
+    /// Wrapped text blocks laid out like an app would (NSLayoutManager), one block per column.
+    static func layout(_ columns: [(x: CGFloat, width: CGFloat, text: String)], font: NSFont, scale: CGFloat, lineHeight: CGFloat = 1.15,
+                       canvasWidth: CGFloat, dark: Bool = false, panel: CGFloat? = nil) -> CGImage {
+        var blocks: [(NSTextStorage, NSLayoutManager, NSTextContainer, CGFloat)] = []
+        var height: CGFloat = 0
+        for column in columns {
+            let style = NSMutableParagraphStyle()
+            style.lineHeightMultiple = lineHeight
+            style.paragraphSpacing = font.pointSize * 0.6
+            let storage = NSTextStorage(string: column.text, attributes: [.font: font, .paragraphStyle: style,
+                                                                         .foregroundColor: dark ? NSColor(white: 0.93, alpha: 1) : NSColor.black])
+            let manager = NSLayoutManager(), container = NSTextContainer(size: NSSize(width: column.width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container); storage.addLayoutManager(manager); manager.ensureLayout(for: container)
+            blocks.append((storage, manager, container, column.x))
+            height = max(height, manager.usedRect(for: container).height)
+        }
+        let total = height + 36
+        let context = CGContext(data: nil, width: Int(canvasWidth * scale), height: Int(total * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        context.translateBy(x: 0, y: total); context.scaleBy(x: 1, y: -1)
+        (dark ? NSColor(white: 0.12, alpha: 1) : NSColor.white).setFill(); NSRect(x: 0, y: 0, width: canvasWidth, height: total).fill()
+        if let panel { NSColor(white: 0.95, alpha: 1).setFill(); NSRect(x: panel, y: 0, width: canvasWidth - panel, height: total).fill() }
+        for (_, manager, container, x) in blocks { manager.drawGlyphs(forGlyphRange: manager.glyphRange(for: container), at: NSPoint(x: x, y: 18)) }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage()!
+    }
     static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
         if !condition() { fatalError(message) }
     }
@@ -102,6 +132,57 @@ struct RecognitionTests {
             check(result == commands.joined(separator: "\n"), "independent command lines: " + result)
         }
         try codeAndTerminal()
+        // Small print with tight leading: Vision's 1x pass returned nothing (or one garbled box over
+        // two rows) and the 2x retry kept only its confident lines, so whole sentences went missing.
+        let report = "The committee's final report (published 14 March 2025, revision 3.2) concluded that the migration was late; nobody was surprised. Costs rose from $1,250,000 to roughly $1.9 million, while latency fell by 37 ms and error rates dropped below 0.04%, which would justify the delay. We traded speed for certainty, wrote the lead, adding that the remaining risks were documented in appendix C."
+        for (font, width) in [(NSFont.systemFont(ofSize: 12), CGFloat(980)), (NSFont(name: "Georgia", size: 12)!, 380)] {
+            let tight = text(try recognizeCapture(layout([(18, width, report)], font: font, scale: 1, lineHeight: 0.92, canvasWidth: width + 36), asTable: false))
+            let words = report.split(separator: " ").map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            let missing = words.filter { !tight.contains($0) }
+            print("tight \(font.fontName): missing \(missing.count)/\(words.count)")
+            check(missing.count * 20 <= words.count, "\(font.fontName) tight leading lost \(missing): \(tight)")
+        }
+        // Two columns side by side merge into one row; each column's marks are measured on its own baseline.
+        let article = "To reproduce the bug, call foo.bar() inside the retry loop and pass --flag=value to the CLI; the stack trace points at ~/path/to/file.swift:42 every time. See https://example.com/a/b?c=d&e=f#g for the full report, or email user.name+tag@example.co.uk with the output of `git rev-parse HEAD` and your config.yaml (keys: max_retries=3, timeout_ms=1500). If you set NODE_ENV=production and run npm run build -- --watch, the bundle at dist/app.min.js grows from 412 KB to 1.3 MB.\nSupercalifragilisticexpialidocious is famously long, but antidisestablishmentarianism and floccinaucinihilipilification are real entries too. Developers abbreviate internationalization as i18n and localization as l10n because typing them is tedious."
+        let side = text(try recognizeCapture(layout([(18, 560, article), (624, 200, "Contents\nOverview\nInstallation\nConfiguration options\nKeyboard shortcuts\nTroubleshooting\nRelease notes 2.4.1\nLicense (MIT)")],
+                                                   font: NSFont.systemFont(ofSize: 13), scale: 2, canvasWidth: 842, panel: 614), asTable: false))
+        print("sidebar: \(side)")
+        check(side.contains("2.4.1") && side.contains("1.3 MB") && side.contains("dist/app.min.js"), "sidebar marks: \(side)")
+        // Vision read a wrapped terminal row twice (a full box and a squashed, garbled copy inside it)
+        // and, without language correction, read the first row squashed and garbled too.
+        let session = ["alex@build01 ~/code/ScreenCopy (fix/core-text) $ swiftc -swift-version 5 -parse-as-library Sources/Recognition.swift Sources/Punctuation.swift Tests/RecognitionTests.swift -o /tmp/recognition-tests",
+                       "Sources/Recognition.swift:337:13: warning: variable 'accepted' was never mutated; consider changing to 'let' constant",
+                       "$ git log --oneline -n 3", "32aac3d Wire the new History, Settings and welcome windows into Pluck",
+                       "dc31306 Settings window (General, Shortcuts recorder, History, Permissions, About)",
+                       "$ curl -fsSL https://raw.githubusercontent.com/example/tools/main/install.sh | bash -s -- --prefix=/usr/local --no-modify-path",
+                       "==> Downloading https://ghcr.io/v2/homebrew/core/tesseract/blobs/sha256:9f1c0e7a3b4d500c1e0a8f20d0b6c3e0a4f9d010",
+                       "$ ls -la ~/Library/Application\\ Support/Example | head -n 4", "drwxr-xr-x   7 devops  staff    224 Dec  3 11:44 .",
+                       "-rw-r--r--   1 devops  staff  10240 Dec  3 12:12 history.sqlite3",
+                       "$ python3 -c 'import sys; print(sys.version_info[:2], sum(range(100)))'", "(3, 12) 4950"]
+        let rows = session.flatMap { line -> [String] in
+            var rest = Substring(line), out: [String] = []
+            while rest.count > 120 { out.append(String(rest.prefix(120))); rest = rest.dropFirst(120) }
+            return out + [String(rest)]
+        }
+        let menlo = NSFont(name: "Menlo-Regular", size: 11)!
+        let pitch = ceil(menlo.ascender - menlo.descender + menlo.leading) * 1.2
+        let termWidth = 120 * ("M" as NSString).size(withAttributes: [.font: menlo]).width + 40, termHeight = CGFloat(rows.count) * pitch + 36
+        let termContext = CGContext(data: nil, width: Int(termWidth), height: Int(termHeight), bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: termContext, flipped: false)
+        NSColor(srgbRed: 0x1E / 255, green: 0x1E / 255, blue: 0x1E / 255, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: termWidth, height: termHeight).fill()
+        for (index, row) in rows.enumerated() {
+            (row as NSString).draw(at: NSPoint(x: 18, y: termHeight - 18 - CGFloat(index + 1) * pitch),
+                                   withAttributes: [.font: menlo, .foregroundColor: NSColor(white: 0.93, alpha: 1)])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let term = text(try recognizeCapture(termContext.makeImage()!, asTable: false))
+        print("terminal rows: \(term.prefix(240))")
+        check(!term.contains("kecoan") && !term.contains("Punctuatlon"), "duplicate garbled row: \(term)")
+        check(term.contains("swift-version") && term.contains("core-text"), "squashed first row: \(term)")
+        let copied = try recognizeTerminalCapture(termContext.makeImage()!).string(forType: .string) ?? ""
+        check(copied.contains("swift-version") && copied.contains("core-text"), "Copy Terminal Area squashed first row: \(copied)")
         print("Recognition tests passed")
     }
 
