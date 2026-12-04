@@ -368,9 +368,45 @@ struct SettingsView: View {
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(p.card))
             .padding(.top, 18)
-            Footnote(text: model.copyright + ". Everything Pluck reads stays on this Mac.")
+            Footnote(text: "Pluck copies the text you can see, from any app, image or terminal, and keeps a history of what you copied.")
+            GroupTitle(text: "How to use")
+            CardList {
+                ForEach(Self.howTo, id: \.action) { row in
+                    SettingRow(title: row.title, subtitle: row.detail) {
+                        KeyCap(text: model.keys[row.action] ?? "Set in Shortcuts", dimmed: model.keys[row.action] == nil)
+                    }
+                }
+            }
+            Footnote(text: "Press Esc to cancel a capture.")
+            HStack(spacing: 6) {
+                Text(model.copyright + ". Everything Pluck reads stays on this Mac.")
+                // A plain button, not Link: --render-screens' ImageRenderer can't draw Link.
+                Button { NSWorkspace.shared.open(Self.repository) } label: {
+                    Text("GitHub").fontWeight(.semibold).foregroundStyle(p.eyebrow)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isLink)
+                .accessibilityHint(Self.repository.absoluteString)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 12.5))
+            .foregroundStyle(p.muted)
+            .padding(.horizontal, 4)
+            .padding(.top, 18)
         }
     }
+
+    static let repository = URL(string: "https://github.com/hwangt17/pluck")!
+
+    /// About's short list: what each key does, in a few words.
+    static let howTo: [(action: ShortcutAction, title: String, detail: String)] = [
+        (.copyText, "Copy text", "Drag over anything"),
+        (.captureTable, "Table", "Rows and cells paste into Numbers and Notes"),
+        (.copyTerminal, "Terminal", "Exact terminal text"),
+        (.captureImageArea, "Area as image", "Space switches to a window"),
+        (.captureFullScreen, "Full screen", "The screen under the pointer"),
+        (.openHistory, "History", "Everything you copied")
+    ]
 }
 
 /// Menu bar icon: the three hens as small menu bar swatches (drawn by the menu bar's own code), each
