@@ -349,13 +349,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.store.loadItems(for: entry, done: done)
             }
         }
-        quickLook.shortcutPressed(items: peekItems(store.entries, now: Date()))
+        quickLook.shortcutPressed(items: historyPaused ? [] : peekItems(store.entries, now: Date()))
     }
 
     /// The panel's Paste (and ↩): the recent copy showing (the newest when none is), into the app
     /// that was in front.
     private func pastePanelEntry(_ id: UUID?) {
-        let entry = id.map { id in store.entries.first { $0.id == id } } ?? store.entries.first
+        let entry = id.map { id in store.entries.first { $0.id == id } } ?? (historyPaused ? nil : store.entries.first)
         guard let entry else { NSSound.beep(); return }
         menuPanel.close()
         guard restore(entry) else { return }

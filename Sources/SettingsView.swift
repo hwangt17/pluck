@@ -13,6 +13,8 @@ struct IgnoredApp: Equatable, Identifiable {
 
 final class SettingsViewModel: ObservableObject {
     @Published var tab: SettingsTab = .general
+    /// False while the window is closed (it's kept), so the About hen stops moving.
+    @Published var windowOpen = true
 
     // General
     @Published var openAtLogin = false
@@ -236,7 +238,7 @@ struct SettingsView: View {
     // MARK: Shortcuts
 
     private func shortcuts(_ p: PluckPalette) -> some View {
-        let capture = ShortcutAction.allCases.filter { $0 != .openHistory }
+        let capture = ShortcutAction.allCases.filter { $0 != .openHistory && $0 != .quickLook }
         return VStack(spacing: 0) {
             GroupTitle(text: "Capture")
             CardList {
@@ -244,7 +246,10 @@ struct SettingsView: View {
             }
             Footnote(text: shortcutFootnote)
             GroupTitle(text: "History")
-            CardList { shortcutRow(.openHistory, p) }
+            CardList {
+                shortcutRow(.openHistory, p)
+                shortcutRow(.quickLook, p)
+            }
             Footnote(text: "Click a shortcut, then press the new keys. Esc cancels, ⌫ removes it.")
         }
     }
@@ -394,7 +399,7 @@ struct SettingsView: View {
     /// is mentioned, because that's how you start.
     private func about(_ p: PluckPalette) -> some View {
         VStack(spacing: 0) {
-            IdleHen(width: 150)
+            IdleHen(width: 150, active: model.windowOpen)
                 .padding(.top, 6)
             Text("Pluck").font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
                 .padding(.top, 8)
@@ -475,11 +480,12 @@ struct IdleHen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pluckStill) private var still
     var width: CGFloat
+    var active = true
     @State private var mood: HenMood = .normal
     @State private var breathing = false
 
     var body: some View {
-        let moving = !reduceMotion && !still
+        let moving = active && !reduceMotion && !still
         HenCharacter(mood: mood, width: width)
             .scaleEffect(x: 1, y: breathing ? 1.02 : 1, anchor: .bottom)
             .contentShape(Rectangle())
@@ -489,7 +495,7 @@ struct IdleHen: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { if mood == .happy { mood = .normal } }
             }
             .task(id: moving) {
-                guard moving else { breathing = false; mood = .normal; return }
+                guard moving else { withAnimation(.easeOut(duration: 0.2)) { breathing = false }; mood = .normal; return }
                 withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { breathing = true }
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: UInt64.random(in: 2_600_000_000...5_200_000_000))

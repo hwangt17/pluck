@@ -60,6 +60,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let tab { select(tab) }
         let window = self.window ?? makeWindow()
         refresh()
+        model.windowOpen = true
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         updatePolling()
@@ -129,6 +130,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.refusal = nil
         model.confirmingClear = false
         model.showingSteps = nil
+        model.windowOpen = false
         updatePolling(closing: true)
     }
 
