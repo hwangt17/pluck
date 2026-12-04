@@ -155,6 +155,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.menuBarIcon = general.menuBarIcon
         model.sound = general.sound
         model.imageSound = general.imageSound
+        model.appearance = general.appearance
         model.keys = shortcuts.all.mapValues(\.display)
         model.screenshotClashes = checker.screenshotClashes(shortcuts.all).mapValues(ShortcutClashChecker.screenshotNote)
         model.saving = !history.historyPaused
@@ -249,6 +250,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.general.imageSound = sound
             sound.play()
+            self.refresh()
+        }
+        model.onAppearance = { [weak self] appearance in
+            guard let self else { return }
+            self.general.appearance = appearance
+            appearance.apply()
             self.refresh()
         }
         model.onMenuBarIcon = { [weak self] icon in

@@ -401,6 +401,30 @@ struct PluckSound: Hashable, Identifiable {
 
 // MARK: - General settings
 
+/// Settings → General → Appearance: Pluck's windows follow macOS (System), or stay Light or Dark.
+/// The menu bar icon always follows the real menu bar.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+    var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    /// What NSApp.appearance gets: nil follows macOS.
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    /// Every Pluck window (panel, History, Settings, pop-ups, welcome) takes it from the app. The
+    /// status item's window keeps the menu bar's own appearance whatever the app's is.
+    func apply(to app: NSApplication = .shared) {
+        app.appearance = nsAppearance
+    }
+}
+
 /// General settings, in UserDefaults so the Settings window (part B) binds to the same keys.
 final class GeneralSettings {
     enum Key {
@@ -414,6 +438,7 @@ final class GeneralSettings {
         static let menuBarIcon = "menuBarIcon"
         static let sound = "sound"
         static let imageSound = "imageSound"
+        static let appearance = "appearance"
     }
 
     static let standard = GeneralSettings()
@@ -484,5 +509,11 @@ final class GeneralSettings {
     var playSound: Bool {
         get { defaults.object(forKey: Key.playSound) == nil ? true : defaults.bool(forKey: Key.playSound) }
         set { defaults.set(newValue, forKey: Key.playSound) }
+    }
+
+    /// Light, Dark or System (follow macOS). System unless chosen; anything unknown reads as System.
+    var appearance: AppAppearance {
+        get { defaults.string(forKey: Key.appearance).flatMap(AppAppearance.init(rawValue:)) ?? .system }
+        set { defaults.set(newValue.rawValue, forKey: Key.appearance) }
     }
 }

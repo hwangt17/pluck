@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         NSApp.mainMenu = Self.hiddenMainMenu()
+        general.appearance.apply()
         setupTerminalFix()
         tidyAccuracyLog()
         if !historyPaused { store.start() }

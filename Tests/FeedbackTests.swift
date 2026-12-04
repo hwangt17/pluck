@@ -208,6 +208,22 @@ import AppKit
         let reread = GeneralSettings(defaults: defaults)
         precondition(!reread.showPluckedPopup && !reread.playSound)
 
+        // Appearance: System unless chosen, kept under "appearance", anything unknown reads as System.
+        precondition(defaults.string(forKey: "appearance") == nil && reread.appearance == .system, "System when never chosen")
+        precondition(AppAppearance.system.nsAppearance == nil, "System follows macOS")
+        precondition(AppAppearance.light.nsAppearance?.name == .aqua && AppAppearance.dark.nsAppearance?.name == .darkAqua)
+        for choice in AppAppearance.allCases {
+            reread.appearance = choice
+            precondition(defaults.string(forKey: "appearance") == choice.rawValue && GeneralSettings(defaults: defaults).appearance == choice, "\(choice) is kept")
+        }
+        for unknown in ["", "auto", "Dark", "midnight"] {
+            defaults.set(unknown, forKey: "appearance")
+            precondition(GeneralSettings(defaults: defaults).appearance == .system, "\(unknown) reads as System")
+        }
+        defaults.set(3, forKey: "appearance")
+        precondition(GeneralSettings(defaults: defaults).appearance == .system, "a non-string reads as System")
+        defaults.removeObject(forKey: "appearance")
+
         // The sound: the default unless chosen (Bawk where it's shipped, Pop in this test binary,
         // which ships none), kept under "sound", anything not offered reads as the default.
         precondition(defaults.string(forKey: "sound") == nil && reread.sound == .copyDefault, "the default when never chosen")

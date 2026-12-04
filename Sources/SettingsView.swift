@@ -25,6 +25,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var menuBarIcon: MenuBarIcon = .face
     @Published var sound: PluckSound = .copyDefault
     @Published var imageSound: PluckSound = .camera
+    @Published var appearance: AppAppearance = .system
 
     // Shortcuts
     @Published var keys: [ShortcutAction: String] = [:]
@@ -66,6 +67,7 @@ final class SettingsViewModel: ObservableObject {
     var onMenuBarIcon: (MenuBarIcon) -> Void = { _ in }
     var onSound: (PluckSound) -> Void = { _ in }
     var onImageSound: (PluckSound) -> Void = { _ in }
+    var onAppearance: (AppAppearance) -> Void = { _ in }
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
@@ -194,6 +196,11 @@ struct SettingsView: View {
                 }
                 .disabled(!model.playSound)
                 .opacity(model.playSound ? 1 : 0.45)
+                SettingRow(title: "Appearance", subtitle: nil) {
+                    SegmentedChoice(options: AppAppearance.allCases.map { (title: $0.title, value: $0) },
+                                    selected: model.appearance, onSelect: model.onAppearance)
+                        .accessibilityLabel("Appearance")
+                }
                 SettingRow(title: "Menu bar icon", subtitle: nil) {
                     MenuBarIconPicker(selected: model.menuBarIcon, onSelect: model.onMenuBarIcon)
                 }
@@ -463,6 +470,48 @@ struct MenuBarIconPicker: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+    }
+}
+
+/// A small segmented control (System | Light | Dark): grey track, the chosen segment raised on a
+/// card-coloured thumb. Drawn, not NSSegmentedControl, so `--render-screens` shows it.
+struct SegmentedChoice<Value: Hashable>: View {
+    @Environment(\.colorScheme) private var scheme
+    var options: [(title: String, value: Value)]
+    var selected: Value
+    var onSelect: (Value) -> Void
+
+    var body: some View {
+        let p = PluckPalette.of(scheme)
+        HStack(spacing: 2) {
+            ForEach(options.indices, id: \.self) { index in
+                let option = options[index]
+                let on = option.value == selected
+                Button { onSelect(option.value) } label: {
+                    Text(option.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(on ? p.ink : p.muted)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .frame(minWidth: 52)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(scheme == .dark ? Color(hex: 0x5A5A5E) : p.card)
+                                    .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.12), radius: 1, y: 0.5)
+                            }
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(p.chip))
     }
 }
 
