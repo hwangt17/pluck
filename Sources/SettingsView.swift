@@ -23,6 +23,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var exactTextSwitches = true
     @Published var keepAccuracyLog = false
     @Published var menuBarIcon: MenuBarIcon = .face
+    @Published var sound: PluckSound = .pop
 
     // Shortcuts
     @Published var keys: [ShortcutAction: String] = [:]
@@ -60,6 +61,7 @@ final class SettingsViewModel: ObservableObject {
     var onKeepAccuracyLog: () -> Void = {}
     var onShowAccuracyLog: () -> Void = {}
     var onMenuBarIcon: (MenuBarIcon) -> Void = { _ in }
+    var onSound: (PluckSound) -> Void = { _ in }
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
@@ -153,11 +155,16 @@ struct SettingsView: View {
                     if model.loginNeedsApproval { SmallButton(title: "Open", ghost: true, action: model.onOpenLoginItems) }
                     PluckToggle(isOn: model.openAtLogin, action: model.onOpenAtLogin)
                 }
-                SettingRow(title: "Show the “Plucked” pop-up", subtitle: "By the pointer, 1.5 seconds") {
+                SettingRow(title: "Show the “Plucked” pop-up", subtitle: "By the pointer for 1.5 seconds after each copy") {
                     PluckToggle(isOn: model.showPopup, action: model.onShowPopup)
                 }
-                SettingRow(title: "Play a sound", subtitle: "A soft pop") {
+                SettingRow(title: "Play a sound", subtitle: "When a copy is done") {
                     PluckToggle(isOn: model.playSound, action: model.onPlaySound)
+                }
+                SettingRow(title: "Sound", subtitle: model.playSound ? "Choosing one plays it" : "Turn on “Play a sound” to choose") {
+                    ChipMenu(options: PluckSound.allCases.map { (title: $0.title, value: $0) }, selected: model.sound, onSelect: model.onSound)
+                        .disabled(!model.playSound)
+                        .opacity(model.playSound ? 1 : 0.45)
                 }
                 SettingRow(title: "Menu bar icon", subtitle: nil) {
                     MenuBarIconPicker(selected: model.menuBarIcon, onSelect: model.onMenuBarIcon)

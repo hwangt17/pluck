@@ -280,6 +280,36 @@ func todayCount(_ entries: [ClipEntry], now: Date, calendar: Calendar = .current
     entries.filter { calendar.isDate($0.date, inSameDayAs: now) }.count
 }
 
+// MARK: - Sounds
+
+/// The capture sounds. Pop is macOS's own; the others are Pluck's (Resources/Sounds/*.caf, made by
+/// scripts/make_sounds.py from oscillators and noise, nothing recorded).
+enum PluckSound: String, CaseIterable, Identifiable {
+    case pop, cluck, pluck, feather, peck
+
+    var id: String { rawValue }
+    var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+
+    /// Loaded once each and kept: an NSSound stops when it's released.
+    private static var loaded: [PluckSound: NSSound] = [:]
+
+    var url: URL? {
+        self == .pop ? nil : Bundle.main.url(forResource: rawValue, withExtension: "caf", subdirectory: "Sounds")
+    }
+
+    func play() {
+        let sound: NSSound?
+        if let hit = Self.loaded[self] {
+            sound = hit
+        } else {
+            sound = url.flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: "Pop")
+            Self.loaded[self] = sound
+        }
+        sound?.stop()
+        sound?.play()
+    }
+}
+
 // MARK: - General settings
 
 /// General settings, in UserDefaults so the Settings window (part B) binds to the same keys.
@@ -293,6 +323,7 @@ final class GeneralSettings {
         static let accuracyLogDays = "accuracyLogDays"
         static let accuracyLogMB = "accuracyLogMB"
         static let menuBarIcon = "menuBarIcon"
+        static let sound = "sound"
     }
 
     static let standard = GeneralSettings()
@@ -343,6 +374,12 @@ final class GeneralSettings {
     var menuBarIcon: MenuBarIcon {
         get { defaults.string(forKey: Key.menuBarIcon).flatMap(MenuBarIcon.init(rawValue:)) ?? .face }
         set { defaults.set(newValue.rawValue, forKey: Key.menuBarIcon) }
+    }
+
+    /// Which sound a successful capture plays (when `playSound` is on). Pop unless chosen.
+    var sound: PluckSound {
+        get { defaults.string(forKey: Key.sound).flatMap(PluckSound.init(rawValue:)) ?? .pop }
+        set { defaults.set(newValue.rawValue, forKey: Key.sound) }
     }
 
     /// A soft pop with the hen on a successful capture. On unless turned off.

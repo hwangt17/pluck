@@ -670,7 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .table(let rows, _, _): onboarding.practiceSucceeded(lines: rows)
             default: break
             }
-            if general.playSound { NSSound(named: "Pop")?.play() }
+            if general.playSound { general.sound.play() }
             showCard(.card(for: report))
         case .cancelled:
             // Esc: nothing to say, unless the capture failed for want of Screen Recording.

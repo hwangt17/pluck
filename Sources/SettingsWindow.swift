@@ -138,6 +138,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.exactTextSwitches = general.exactTextSwitches
         model.keepAccuracyLog = general.keepAccuracyLog
         model.menuBarIcon = general.menuBarIcon
+        model.sound = general.sound
         model.keys = shortcuts.all.mapValues(\.display)
         model.saving = !history.historyPaused
         model.keepDays = history.keepDays
@@ -191,7 +192,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.onPlaySound = { [weak self] in
             guard let self else { return }
             self.general.playSound.toggle()
-            if self.general.playSound { NSSound(named: "Pop")?.play() }
+            if self.general.playSound { self.general.sound.play() }
             self.refresh()
         }
         model.onFixTerminalCopies = { [weak self] in
@@ -220,6 +221,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             } catch {
                 self?.showError("Could not open the accuracy log: \(error.localizedDescription)")
             }
+        }
+        model.onSound = { [weak self] sound in
+            guard let self else { return }
+            self.general.sound = sound
+            sound.play()
+            self.refresh()
         }
         model.onMenuBarIcon = { [weak self] icon in
             guard let self else { return }

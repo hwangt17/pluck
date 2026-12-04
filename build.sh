@@ -23,6 +23,9 @@ swiftc -swift-version 5 -O -target "$target" Tools/main.swift -o "$bundle/Conten
 cp Info.plist "$bundle/Contents/Info.plist"
 # The hen artwork the panel and pop-ups show (head-*.png, hen-*.png).
 cp Resources/Brand/*.png "$bundle/Contents/Resources/"
+# The capture sounds besides macOS's Pop (scripts/make_sounds.py).
+mkdir -p "$bundle/Contents/Resources/Sounds"
+cp Resources/Sounds/*.caf "$bundle/Contents/Resources/Sounds/"
 
 identity="Pluck Local Signing"
 if security find-certificate -c "$identity" >/dev/null 2>&1; then

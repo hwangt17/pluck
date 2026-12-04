@@ -207,5 +207,20 @@ import AppKit
         general.playSound = false
         let reread = GeneralSettings(defaults: defaults)
         precondition(!reread.showPluckedPopup && !reread.playSound)
+
+        // The sound: Pop unless chosen, kept under "sound", anything unknown reads as Pop.
+        precondition(reread.sound == .pop, "Pop by default")
+        reread.sound = .cluck
+        precondition(GeneralSettings(defaults: defaults).sound == .cluck && defaults.string(forKey: "sound") == "cluck")
+        defaults.set("moo", forKey: "sound")
+        precondition(GeneralSettings(defaults: defaults).sound == .pop)
+        precondition(PluckSound.allCases.map(\.title) == ["Pop", "Cluck", "Pluck", "Feather", "Peck"])
+        precondition(PluckSound.pop.url == nil, "Pop is macOS's own")
+        // Pluck's own sounds ship in Resources/Sounds: short, mono or stereo, and under 0.4 s.
+        for sound in PluckSound.allCases where sound != .pop {
+            let url = URL(fileURLWithPath: "Resources/Sounds/\(sound.rawValue).caf")
+            guard let file = NSSound(contentsOf: url, byReference: true) else { preconditionFailure("\(sound) is missing") }
+            precondition(file.duration > 0.05 && file.duration < 0.4, "\(sound) is short")
+        }
     }
 }
