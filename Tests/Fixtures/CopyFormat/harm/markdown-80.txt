@@ -1,0 +1,8 @@
+# Notes on the history window
+
+The history window lists every copy, newest first, grouped by day. Each card
+shows the first line of the copy, the app it came from and how long ago it was
+made, and the selected card can be pasted with Return.
+
+Images get a small thumbnail, files fade when they have been moved or deleted,
+and tables show a little grid so they are easy to find in a long list.

@@ -1,0 +1,30 @@
+@@ width 60
+@@ copied
+func captureNow(capture: CaptureI
+    let version = board.changeCou
+    guard change != version else
+    let allTypes = Set(originals.
+wValue) } + (board.types ?? []).m
+    if settings.skipUniversalClip
+lf.universalClipboardType) { retu
+    return entries.first { $0.id
+}
+@@ truth
+func captureNow(capture: CaptureI
+    let version = board.changeCou
+    guard change != version else
+    let allTypes = Set(originals.
+wValue) } + (board.types ?? []).m
+    if settings.skipUniversalClip
+lf.universalClipboardType) { retu
+    return entries.first { $0.id
+}
+@@ pane
+func captureNow(capture: CaptureInfo? = nil) -> ClipEntry? {
+    let version = board.changeCount
+    guard change != version else { return nil }
+    let allTypes = Set(originals.flatMap { $0.types.map(\.rawValue) } + (board.types ?? []).map(\.rawValue))
+    if settings.skipUniversalClipboard, allTypes.contains(Self.universalClipboardType) { return nil }
+    return entries.first { $0.id == entry.id }
+}
+@@ end

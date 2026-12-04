@@ -1,0 +1,18 @@
+@@ width 80
+@@ copied
+  You can check which process holds the port before you stop anything. lsof
+  prints the PID, and you stop only that one:
+
+  lsof -ti :4310
+  kill 48211
+
+  Never use a pattern here: pkill -f node would also stop every other Node
+  process on the Mac, including the ones other sessions started.
+@@ truth
+You can check which process holds the port before you stop anything. lsof prints the PID, and you stop only that one:
+
+lsof -ti :4310
+kill 48211
+
+Never use a pattern here: pkill -f node would also stop every other Node process on the Mac, including the ones other sessions started.
+@@ end

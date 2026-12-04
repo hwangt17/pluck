@@ -1,6 +1,6 @@
 import AppKit
 
-// Run: swiftc -swift-version 5 Sources/Recognition.swift Tests/TableRecognitionTests.swift -o /tmp/screencopy-table-tests && /tmp/screencopy-table-tests
+// Run: swiftc -swift-version 5 Sources/Recognition.swift Tests/TableRecognitionTests.swift -o /tmp/pluck-table-tests && /tmp/pluck-table-tests
 @main struct TableRecognitionTests {
     static func image(_ rows: [[String]]) -> CGImage {
         let image = NSImage(size: NSSize(width: 1200, height: 420))

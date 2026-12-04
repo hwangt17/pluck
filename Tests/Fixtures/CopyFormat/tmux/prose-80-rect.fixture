@@ -1,0 +1,28 @@
+@@ width 80
+@@ copied
+Pluck keeps a history of everything you copy
+ommand from last week is two keystrokes away
+When you copy from a terminal, the text ofte
+s, padded with spaces, and indented by whate
+
+This note is short.
+The fix joins the rows that the terminal wra
+e really there, and leaves code, lists and t
+leanly.
+@@ truth
+Pluck keeps a history of everything you copy
+ommand from last week is two keystrokes away
+When you copy from a terminal, the text ofte
+s, padded with spaces, and indented by whate
+
+This note is short.
+The fix joins the rows that the terminal wra
+e really there, and leaves code, lists and t
+leanly.
+@@ pane
+Pluck keeps a history of everything you copy, so a link from this morning or a command from last week is two keystrokes away instead of lost for good.
+When you copy from a terminal, the text often arrives broken into the pane's rows, padded with spaces, and indented by whatever program drew it on the screen.
+
+This note is short.
+The fix joins the rows that the terminal wrapped, keeps the line breaks that were really there, and leaves code, lists and tables in their shape so they paste cleanly.
+@@ end

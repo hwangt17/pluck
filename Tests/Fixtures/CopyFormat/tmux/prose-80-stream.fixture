@@ -1,0 +1,17 @@
+@@ width 80
+@@ copied
+ you copy from a terminal, the text often arrives broken into the pane's row
+s, padded with spaces, and indented by whatever program drew it on the screen.
+
+This note is sho
+@@ truth
+ you copy from a terminal, the text often arrives broken into the pane's rows, padded with spaces, and indented by whatever program drew it on the screen.
+
+This note is sho
+@@ pane
+Pluck keeps a history of everything you copy, so a link from this morning or a command from last week is two keystrokes away instead of lost for good.
+When you copy from a terminal, the text often arrives broken into the pane's rows, padded with spaces, and indented by whatever program drew it on the screen.
+
+This note is short.
+The fix joins the rows that the terminal wrapped, keeps the line breaks that were really there, and leaves code, lists and tables in their shape so they paste cleanly.
+@@ end

@@ -1,0 +1,12 @@
+def summarize(rows, limit=10):
+    """Print the first rows of a report.
+
+    Each row is printed on its own line, and the totals
+    follow after a blank line so they stand out.
+    """
+    for row in rows[:limit]:
+        print(row["name"], row["count"])
+
+    total = sum(row["count"] for row in rows)
+    print()
+    print("total", total)

@@ -13,6 +13,7 @@ import AppKit
         board.clearContents()
         precondition(board.writeObjects([item]))
         store.captureNow()
+        store.flush()
         let history = ClipStore(board: board, directory: dir)
         precondition(history.restore(history.entries[0]))
         precondition(board.string(forType: tabularType) == tsv && board.string(forType: .string) == tsv)

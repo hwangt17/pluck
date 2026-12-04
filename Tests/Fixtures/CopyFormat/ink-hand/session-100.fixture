@@ -1,0 +1,35 @@
+@@ width 100
+@@ copied
+⏺ Read(Sources/ClipStore.swift)
+  ⎿  Read 645 lines (ctrl+r to expand)
+
+⏺ The poller in ClipStore.start() runs every half second on the main run loop. To make a fast ⌘C
+  then ⌘V pick up the fixed text, the interval drops to a tenth of a second while a terminal is the
+  frontmost app, and goes back to half a second when you switch away.
+
+  What changes:
+
+  - ClipStore.setFastPolling(_:) swaps the timer; reading changeCount is cheap, so the faster
+    interval costs almost nothing.
+  - AppDelegate calls it from the didActivateApplication observer it already has.
+
+⏺ Update(Sources/ClipStore.swift)
+  ⎿  Updated Sources/ClipStore.swift with 12 additions and 2 removals
+
+✻ Thinking…
+@@ truth
+Read(Sources/ClipStore.swift)
+   Read 645 lines (ctrl+r to expand)
+
+The poller in ClipStore.start() runs every half second on the main run loop. To make a fast ⌘C then ⌘V pick up the fixed text, the interval drops to a tenth of a second while a terminal is the frontmost app, and goes back to half a second when you switch away.
+
+What changes:
+
+- ClipStore.setFastPolling(_:) swaps the timer; reading changeCount is cheap, so the faster interval costs almost nothing.
+- AppDelegate calls it from the didActivateApplication observer it already has.
+
+Update(Sources/ClipStore.swift)
+   Updated Sources/ClipStore.swift with 12 additions and 2 removals
+
+Thinking…
+@@ end

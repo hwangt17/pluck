@@ -1,0 +1,41 @@
+@@ width 60
+@@ copied
+$ git log --since="2 weeks ago" -
+%h %ad %s" --date=short -- Source
+pp.swift
+$ ls -la
+$ docker run --rm -it -v "$PWD:/w
+roduction -p 8080:8080 node:22-al
+bose
+$ curl -fsSL -H "Authorization: B
+pplication/json" "https://api.exa
+loyments?limit=50&state=ready"
+$ find . -name "*.swift" -not -pa
+l "NSPasteboard" {} + | xargs wc
+$ swiftc -swift-version 5 -O -tar
+parse-as-library Sources/*.swift
+/MacOS/Pluck
+@@ truth
+$ git log --since="2 weeks ago" -
+%h %ad %s" --date=short -- Source
+pp.swift
+$ ls -la
+$ docker run --rm -it -v "$PWD:/w
+roduction -p 8080:8080 node:22-al
+bose
+$ curl -fsSL -H "Authorization: B
+pplication/json" "https://api.exa
+loyments?limit=50&state=ready"
+$ find . -name "*.swift" -not -pa
+l "NSPasteboard" {} + | xargs wc
+$ swiftc -swift-version 5 -O -tar
+parse-as-library Sources/*.swift
+/MacOS/Pluck
+@@ pane
+$ git log --since="2 weeks ago" --author="Alexis" --format="%h %ad %s" --date=short -- Sources/ClipStore.swift Sources/App.swift
+$ ls -la
+$ docker run --rm -it -v "$PWD:/work" -w /work -e NODE_ENV=production -p 8080:8080 node:22-alpine npm run build -- --verbose
+$ curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "https://api.example.com/v2/projects/42/deployments?limit=50&state=ready"
+$ find . -name "*.swift" -not -path "./build/*" -exec grep -l "NSPasteboard" {} + | xargs wc -l | sort -n
+$ swiftc -swift-version 5 -O -target arm64-apple-macos14.0 -parse-as-library Sources/*.swift -o build/Pluck.app/Contents/MacOS/Pluck
+@@ end

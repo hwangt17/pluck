@@ -1,0 +1,39 @@
+@@ width 100
+@@ copied
+⏺ Bash(git status --short && git log --oneline -3)
+  ⎿  M Sources/ClipStore.swift
+     ?? Sources/CopyFormat.swift
+     0b2d257 Fix a crash: windows size themselves
+
+⏺ Two files changed. ClipStore.swift now records the original copy before the fixed one replaces
+  it, and CopyFormat.swift is new: it holds the engine and nothing that touches AppKit, so it can
+  be tested on its own.
+
+  - Rows that tmux wrapped are joined from capture-pane -J when tmux is running.
+  - Paragraphs that Claude Code wrapped are joined when the next word would not have fit.
+  - Code, lists and tables keep their lines.
+@@ truth
+Bash(git status --short && git log --oneline -3)
+   M Sources/ClipStore.swift
+   ?? Sources/CopyFormat.swift
+   0b2d257 Fix a crash: windows size themselves
+
+Two files changed. ClipStore.swift now records the original copy before the fixed one replaces it, and CopyFormat.swift is new: it holds the engine and nothing that touches AppKit, so it can be tested on its own.
+
+- Rows that tmux wrapped are joined from capture-pane -J when tmux is running.
+- Paragraphs that Claude Code wrapped are joined when the next word would not have fit.
+- Code, lists and tables keep their lines.
+@@ pane
+⏺ Bash(git status --short && git log --oneline -3)
+  ⎿  M Sources/ClipStore.swift
+     ?? Sources/CopyFormat.swift
+     0b2d257 Fix a crash: windows size themselves
+
+⏺ Two files changed. ClipStore.swift now records the original copy before the fixed one replaces
+  it, and CopyFormat.swift is new: it holds the engine and nothing that touches AppKit, so it can
+  be tested on its own.
+
+  - Rows that tmux wrapped are joined from capture-pane -J when tmux is running.
+  - Paragraphs that Claude Code wrapped are joined when the next word would not have fit.
+  - Code, lists and tables keep their lines.
+@@ end

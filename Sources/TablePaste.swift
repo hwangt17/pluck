@@ -28,8 +28,10 @@ func addRichTable(to item: NSPasteboardItem) {
     }
 }
 
-func tablePasteItem(tsv: String) -> NSPasteboardItem {
+func tablePasteItem(tsv source: String) -> NSPasteboardItem {
     let item = NSPasteboardItem()
+    // Windows-style CRLF (or old Mac CR) rows would leave a stray \r in every last cell.
+    let tsv = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     let rows = tsv.components(separatedBy: "\n")
     let body = rows.map { row in
         let cells = row.components(separatedBy: "\t").map { value in

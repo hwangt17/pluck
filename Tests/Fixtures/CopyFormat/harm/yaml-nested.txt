@@ -1,0 +1,5 @@
+    steps:
+      - name: Build the app bundle and sign it with the local identity
+        run: ./build.sh
+      - name: Run every test in the Tests folder, one compile at a time
+        run: ./test.sh

@@ -1,0 +1,6 @@
+  ● HistoryRow › shows the format fixed pill for terminal copies that Pluck rejoined
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: true
+    Received: false

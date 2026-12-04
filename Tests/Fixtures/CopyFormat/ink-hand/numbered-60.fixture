@@ -1,0 +1,21 @@
+@@ width 60
+@@ copied
+⏺ Three steps:
+
+  1. Build the app with ./build.sh, which signs it with the
+     local identity.
+  2. Run ./test.sh; it compiles each test on its own, so a
+     failure names the file.
+  3. Open build/Pluck.app and copy something from Terminal.
+
+  Then check https://github.com/example1/pluck/blob/main/RE
+  ADME.md for the shortcuts.
+@@ truth
+Three steps:
+
+1. Build the app with ./build.sh, which signs it with the local identity.
+2. Run ./test.sh; it compiles each test on its own, so a failure names the file.
+3. Open build/Pluck.app and copy something from Terminal.
+
+Then check https://github.com/example1/pluck/blob/main/README.md for the shortcuts.
+@@ end

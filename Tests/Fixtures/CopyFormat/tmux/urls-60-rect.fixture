@@ -1,0 +1,29 @@
+@@ width 60
+@@ copied
+Open https://github.com/example1/
+f1a2b3c4d5e6f708192a3b4c5d6e7f809
+the change.
+https://developer.apple.com/docum
+d/1533566-changecount?language=ob
+/Users/dev-builder/code/ScreenCop
+/source/a-very-long-directory-nam
+t
+See ~/Library/Application Support
+6F70-8192-A3B4C5D6E7F8.plist for
+@@ truth
+Open https://github.com/example1/
+f1a2b3c4d5e6f708192a3b4c5d6e7f809
+the change.
+https://developer.apple.com/docum
+d/1533566-changecount?language=ob
+/Users/dev-builder/code/ScreenCop
+/source/a-very-long-directory-nam
+t
+See ~/Library/Application Support
+6F70-8192-A3B4C5D6E7F8.plist for
+@@ pane
+Open https://github.com/example1/pluck/pull/128/files#diff-6f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081 to review the change.
+https://developer.apple.com/documentation/appkit/nspasteboard/1533566-changecount?language=objc
+/Users/dev-builder/code/ScreenCopy/Tests/Fixtures/CopyFormat/source/a-very-long-directory-name/with/nested/parts/file.txt
+See ~/Library/Application Support/Pluck/blobs/6F1A2B3C-4D5E-6F70-8192-A3B4C5D6E7F8.plist for the stored copy.
+@@ end
