@@ -40,20 +40,35 @@ private final class FakeRegistrar: HotKeyRegistrar {
 
 private let optionC = KeyCombo(keyCode: kVK_ANSI_C, modifiers: optionKey)
 private let historyKeys = KeyCombo(keyCode: kVK_ANSI_V, modifiers: controlKey | optionKey | cmdKey)
+private let shiftCmd4 = KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey)
+private let shiftCmd3 = KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey)
 
 @main enum ShortcutsTests {
     static func main() throws {
-        try test("defaults: ⌥C copies text, ⌃⌥⌘V opens history, nothing else") { settings in
+        try test("defaults: ⌥C copies text, ⌃⌥⌘V opens history, the Mac's ⇧⌘4 and ⇧⌘3 capture") { settings in
             check(settings.combo(for: .copyText) == optionC, "copyText")
             check(settings.combo(for: .openHistory) == historyKeys, "openHistory")
             check(historyKeys.display == "⌃⌥⌘V" && optionC.display == "⌥C", "display \(historyKeys.display) \(optionC.display)")
-            for action in ShortcutAction.allCases where action != .copyText && action != .openHistory {
+            check(settings.combo(for: .captureImageArea) == shiftCmd4 && shiftCmd4.display == "⇧⌘4", "area is ⇧⌘4")
+            check(settings.combo(for: .captureFullScreen) == shiftCmd3 && shiftCmd3.display == "⇧⌘3", "full screen is ⇧⌘3")
+            check(settings.combo(for: .captureWindow) == nil, "window has no key of its own: ⇧⌘4, then Space")
+            for action in ShortcutAction.allCases where ![.copyText, .openHistory, .captureImageArea, .captureFullScreen].contains(action) {
                 check(settings.combo(for: action) == nil, "\(action) has no default")
             }
-            check(settings.all.count == 2, "two shortcuts by default")
-            let removed = [KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey), KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey),
-                           KeyCombo(keyCode: kVK_ANSI_V, modifiers: cmdKey | shiftKey)]
-            check(Set(settings.all.values).isDisjoint(with: removed), "⌘⇧3, ⌘⇧4 and ⌘⇧V are no longer global")
+            check(settings.all.count == 4, "four shortcuts by default")
+            check(!settings.all.values.contains(KeyCombo(keyCode: kVK_ANSI_V, modifiers: cmdKey | shiftKey)), "⌘⇧V is not global")
+        }
+
+        try test("new defaults never replace a key the user set or removed") { settings in
+            let f7 = KeyCombo(keyCode: kVK_F7, modifiers: 0)
+            // As an older build stored them: area set by hand, full screen removed.
+            settings.defaults.set(["keyCode": kVK_F7, "modifiers": 0], forKey: ShortcutSettings.key(for: .captureImageArea))
+            settings.defaults.set([String: Int](), forKey: ShortcutSettings.key(for: .captureFullScreen))
+            let reread = ShortcutSettings(defaults: settings.defaults)
+            check(reread.combo(for: .captureImageArea) == f7, "the user's area key stays")
+            check(reread.combo(for: .captureFullScreen) == nil, "a removed full-screen key stays removed")
+            reread.resetToDefault(.captureFullScreen)
+            check(reread.combo(for: .captureFullScreen) == shiftCmd3, "reset brings ⇧⌘3")
         }
 
         try test("a changed or removed shortcut persists; reset restores the default") { settings in
@@ -80,16 +95,16 @@ private let historyKeys = KeyCombo(keyCode: kVK_ANSI_V, modifiers: controlKey | 
             let fake = FakeRegistrar()
             let center = HotKeyCenter(registrar: fake)
             check(center.apply(settings.all).isEmpty, "defaults registered")
-            check(Set(fake.live) == [optionC, historyKeys], "live: \(fake.live.map(\.display))")
+            check(Set(fake.live) == [optionC, historyKeys, shiftCmd4, shiftCmd3], "live: \(fake.live.map(\.display))")
             fake.log.removeAll()
             let newKeys = KeyCombo(keyCode: kVK_ANSI_H, modifiers: controlKey | optionKey | cmdKey)
             settings.setCombo(newKeys, for: .openHistory)
             center.apply(settings.all)
             check(fake.log == ["-⌃⌥⌘V", "+⌃⌥⌘H#\(ShortcutAction.openHistory.hotKeyID)"], "log: \(fake.log)")
-            check(Set(fake.live) == [optionC, newKeys], "live after change: \(fake.live.map(\.display))")
+            check(Set(fake.live) == [optionC, newKeys, shiftCmd4, shiftCmd3], "live after change: \(fake.live.map(\.display))")
             settings.setCombo(nil, for: .copyText)
             center.apply(settings.all)
-            check(fake.live == [newKeys], "⌥C unregistered")
+            check(Set(fake.live) == [newKeys, shiftCmd4, shiftCmd3], "⌥C unregistered")
             center.unregisterAll()
             check(fake.live.isEmpty && center.registeredCombos.isEmpty, "all unregistered")
         }
@@ -136,11 +151,27 @@ private let historyKeys = KeyCombo(keyCode: kVK_ANSI_V, modifiers: controlKey | 
             check(paste.contains("Paste and Match Style in Notes, Mail, Pages and TextEdit; plain paste in Chrome and Slack"), "⌘⇧V text: \(paste)")
             for (key, modifiers) in [(kVK_ANSI_C, cmdKey), (kVK_ANSI_V, cmdKey), (kVK_ANSI_X, cmdKey), (kVK_ANSI_A, cmdKey),
                                      (kVK_ANSI_Z, cmdKey), (kVK_ANSI_Q, cmdKey), (kVK_ANSI_W, cmdKey), (kVK_ANSI_Comma, cmdKey),
-                                     (kVK_ANSI_3, cmdKey | shiftKey), (kVK_ANSI_4, cmdKey | shiftKey), (kVK_ANSI_5, cmdKey | shiftKey)] {
+                                     (kVK_ANSI_5, cmdKey | shiftKey)] {
                 guard case .refuse? = result(key, modifiers) else {
                     check(false, "\(KeyCombo(keyCode: key, modifiers: modifiers).display) should be refused"); continue
                 }
             }
+            // The Mac's screenshot keys: Pluck may have them. Free while macOS's own are off; a note while on.
+            var mine = current
+            mine[.captureImageArea] = nil
+            check(checker.check(shiftCmd4, for: .captureImageArea, current: mine) == nil, "⇧⌘4 is free with macOS's screenshots off")
+            check(checker.check(shiftCmd3, for: .captureFullScreen, current: current) == nil, "⇧⌘3 is Pluck's default")
+            let screenshotsOn = ShortcutClashChecker(systemShortcuts: { ShortcutClashChecker.screenshotCombos })
+            guard case .warn(let note)? = screenshotsOn.check(shiftCmd4, for: .captureImageArea, current: current) else {
+                check(false, "⇧⌘4 with macOS's screenshots on should warn"); return
+            }
+            check(note == "macOS uses ⇧⌘4 for its own screenshots. Turn those off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots so Pluck gets them.", note)
+            guard case .refuse(let taken)? = checker.check(shiftCmd4, for: .captureTable, current: current) else { check(false, "⇧⌘4 is the area's"); return }
+            check(taken.contains("Capture Image"), taken)
+            check(screenshotsOn.screenshotClashes(current) == [.captureImageArea: shiftCmd4, .captureFullScreen: shiftCmd3], "both defaults noted")
+            check(checker.screenshotClashes(current).isEmpty, "no note while macOS's are off")
+            let onlyArea = ShortcutClashChecker(systemShortcuts: { [shiftCmd4] })
+            check(onlyArea.screenshotClashes(current) == [.captureImageArea: shiftCmd4], "only the keys macOS still holds")
             guard case .refuse(let system)? = result(kVK_ANSI_J, cmdKey | optionKey) else { check(false, "system shortcut refused"); return }
             check(system.contains("macOS uses"), "system text: \(system)")
             guard case .refuse(let duplicate)? = result(kVK_ANSI_C, optionKey, for: .captureWindow) else { check(false, "duplicate refused"); return }

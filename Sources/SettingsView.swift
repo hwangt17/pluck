@@ -32,6 +32,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var refusal: (action: ShortcutAction, message: String)?
     /// An app-level clash waiting for "Use it anyway" / "Keep …".
     @Published var pending: (action: ShortcutAction, combo: KeyCombo, message: String)?
+    /// Pluck keys an enabled macOS screenshot shortcut takes first, with what to say under each.
+    @Published var screenshotClashes: [ShortcutAction: String] = [:]
 
     // History
     @Published var saving = true
@@ -65,6 +67,7 @@ final class SettingsViewModel: ObservableObject {
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
+    var onOpenKeyboardShortcuts: () -> Void = {}
     var onSaving: () -> Void = {}
     var onKeepDays: (Int) -> Void = { _ in }
     var onImageBudget: (Int) -> Void = { _ in }
@@ -214,7 +217,7 @@ struct SettingsView: View {
 
     private func shortcutRow(_ action: ShortcutAction, _ p: PluckPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingRow(title: action.settingsTitle, subtitle: action.settingsSubtitle) { recorder(action, p) }
+            SettingRow(title: action.settingsTitle, subtitle: action.settingsSubtitle(keys: model.keys)) { recorder(action, p) }
             if let refusal = model.refusal, refusal.action == action {
                 Text(refusal.message)
                     .font(.system(size: 12.5, weight: .medium))
@@ -230,12 +233,22 @@ struct SettingsView: View {
                     SmallButton(title: old.map { "Keep " + $0 } ?? "Keep no key", action: model.onKeepOld)
                 }
                 .padding(.top, 10)
+            } else if let message = model.screenshotClashes[action] {
+                let note = Self.splitLead(message)
+                WarnBox(lead: note.lead, text: note.rest) {
+                    SmallButton(title: "Open Keyboard Shortcuts", ghost: true, action: model.onOpenKeyboardShortcuts)
+                }
+                .padding(.top, 10)
             }
         }
     }
 
     /// "⇧⌘V: Paste and Match Style in …" → "⇧⌘V:" bold, the rest plain; "⌥X types …" → "⌥X" bold.
     static func splitLead(_ message: String) -> (lead: String, rest: String) {
+        // "macOS uses ⇧⌘4 for its own screenshots. Turn those off …": the first sentence is the lead.
+        if message.hasPrefix("macOS uses "), let stop = message.range(of: ". ") {
+            return (String(message[..<stop.lowerBound]) + ".", String(message[stop.upperBound...]))
+        }
         if let colon = message.range(of: ": ") {
             return (String(message[..<colon.lowerBound]) + ":", String(message[colon.upperBound...]))
         }

@@ -140,6 +140,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.menuBarIcon = general.menuBarIcon
         model.sound = general.sound
         model.keys = shortcuts.all.mapValues(\.display)
+        model.screenshotClashes = checker.screenshotClashes(shortcuts.all).mapValues(ShortcutClashChecker.screenshotNote)
         model.saving = !history.historyPaused
         model.keepDays = history.keepDays
         model.imageBudgetMB = history.imageBudgetMB
@@ -241,6 +242,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             self.shortcuts.setCombo(pending.combo, for: pending.action)
         }
         model.onKeepOld = { [weak self] in self?.model.pending = nil }
+        model.onOpenKeyboardShortcuts = { openKeyboardShortcutsSettings() }
         model.onSaving = { [weak self] in
             self?.togglePause()
             self?.refresh()

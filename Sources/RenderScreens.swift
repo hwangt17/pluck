@@ -217,11 +217,16 @@ enum ScreenRenderer {
         }
         shots.append(("shortcuts-warning", warning))
         let refused = settingsModel(.shortcuts)
-        if case let .refuse(message) = RecorderOutcome.decide(keyCode: 21, modifiers: 0x100 | 0x200, for: .captureImageArea,
+        if case let .refuse(message) = RecorderOutcome.decide(keyCode: 23, modifiers: 0x100 | 0x200, for: .captureWindow,
                                                               current: ShortcutSettings.defaultCombos, checker: checker) {
-            refused.refusal = (.captureImageArea, message) // ⇧⌘4
+            refused.refusal = (.captureWindow, message) // ⇧⌘5
         }
         shots.append(("shortcuts-refused", refused))
+        // macOS's own screenshot shortcuts still on: a note under ⇧⌘4 and ⇧⌘3.
+        let macOS = settingsModel(.shortcuts)
+        let withScreenshots = ShortcutClashChecker(systemShortcuts: { ShortcutClashChecker.screenshotCombos })
+        macOS.screenshotClashes = withScreenshots.screenshotClashes(ShortcutSettings.defaultCombos).mapValues(ShortcutClashChecker.screenshotNote)
+        shots.append(("shortcuts-macos-screenshots", macOS))
         let reset = settingsModel(.permissions)
         reset.status = [.screenRecording: .allowed, .accessibility: .needsReset]
         shots.append(("permissions-needs-reset", reset))

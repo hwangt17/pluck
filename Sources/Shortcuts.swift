@@ -65,6 +65,9 @@ enum ShortcutAction: String, CaseIterable {
         switch self {
         case .copyText: return KeyCombo(keyCode: kVK_ANSI_C, modifiers: optionKey)
         case .openHistory: return KeyCombo(keyCode: kVK_ANSI_V, modifiers: controlKey | optionKey | cmdKey)
+        // The Mac's own screenshot keys. Window has none: on a Mac it's ⇧⌘4, then Space, and so in Pluck.
+        case .captureImageArea: return KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey)
+        case .captureFullScreen: return KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey)
         default: return nil
         }
     }
@@ -113,7 +116,7 @@ final class ShortcutSettings {
         NotificationCenter.default.post(name: .pluckShortcutsChanged, object: self)
     }
 
-    /// Every action's default shortcut (⌥C and ⌃⌥⌘V).
+    /// Every action's default shortcut (⌥C, ⌃⌥⌘V, ⇧⌘4 and ⇧⌘3).
     static var defaultCombos: [ShortcutAction: KeyCombo] {
         var result = [ShortcutAction: KeyCombo]()
         for action in ShortcutAction.allCases { result[action] = action.defaultCombo }
@@ -154,6 +157,10 @@ struct ShortcutClashChecker {
         if let other = current.first(where: { $0.key != action && $0.value == combo })?.key {
             return .refuse("Pluck already uses \(combo.display) for \(other.title).")
         }
+        if Self.screenshotCombos.contains(combo) {
+            // Pluck may take the Mac's screenshot keys, but while macOS's own are on it keeps them.
+            return systemShortcuts().contains(combo) ? .warn(Self.screenshotNote(combo)) : nil
+        }
         if systemShortcuts().contains(combo) {
             return .refuse("macOS uses \(combo.display). Choose another, or turn it off in System Settings → Keyboard → Keyboard Shortcuts.")
         }
@@ -162,6 +169,27 @@ struct ShortcutClashChecker {
             return .warn("\(combo.display) types a special character in text fields, so you won't be able to type it while Pluck uses it.")
         }
         return nil
+    }
+
+    /// macOS's screenshot shortcuts (symbolic hot keys 28–31: ⇧⌘3, ⌃⇧⌘3, ⇧⌘4, ⌃⇧⌘4), under System
+    /// Settings → Keyboard → Keyboard Shortcuts → Screenshots. While one is on, macOS takes the keys
+    /// before any app: RegisterEventHotKey still returns noErr, but Pluck's handler isn't called.
+    static let screenshotCombos: Set<KeyCombo> = [
+        KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey), KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey | controlKey),
+        KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey), KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey | controlKey)
+    ]
+
+    /// What the Shortcuts tab says under a key macOS's screenshots still hold.
+    static func screenshotNote(_ combo: KeyCombo) -> String {
+        "macOS uses \(combo.display) for its own screenshots. Turn those off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots so Pluck gets them."
+    }
+
+    /// Pluck's keys that an enabled macOS screenshot shortcut takes first.
+    func screenshotClashes(_ current: [ShortcutAction: KeyCombo]) -> [ShortcutAction: KeyCombo] {
+        let candidates = current.filter { Self.screenshotCombos.contains($0.value) }
+        guard !candidates.isEmpty else { return [:] }
+        let enabled = systemShortcuts()
+        return candidates.filter { enabled.contains($0.value) }
     }
 
     static func enabledSystemShortcuts() -> Set<KeyCombo> {
@@ -213,12 +241,9 @@ struct ShortcutClashChecker {
         refuse(kVK_Escape, cmd | option, "Force Quit")
         refuse(kVK_ANSI_Q, cmd | control, "Lock Screen")
         refuse(kVK_ANSI_F, cmd | control, "Full Screen in most apps")
-        refuse(kVK_ANSI_3, cmd | shift, "the macOS full-screen screenshot")
-        refuse(kVK_ANSI_4, cmd | shift, "the macOS screenshot of an area")
+        // ⇧⌘3 / ⇧⌘4 (and their ⌃ clipboard forms) are allowed: see `screenshotCombos`.
         refuse(kVK_ANSI_5, cmd | shift, "the macOS Screenshot app")
         refuse(kVK_ANSI_6, cmd | shift, "the macOS Touch Bar screenshot")
-        refuse(kVK_ANSI_3, cmd | shift | control, "the macOS full-screen screenshot to the clipboard")
-        refuse(kVK_ANSI_4, cmd | shift | control, "the macOS area screenshot to the clipboard")
         warn(kVK_ANSI_V, cmd | shift, "Paste and Match Style in Notes, Mail, Pages and TextEdit; plain paste in Chrome and Slack")
         warn(kVK_ANSI_C, option, "types ç; Meta-C (capitalize word) in terminals")
         warn(kVK_ANSI_V, cmd | option, "Move Item Here in Finder (after ⌘C); Paste Style in Pages and Keynote")

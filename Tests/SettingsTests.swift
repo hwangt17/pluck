@@ -23,7 +23,8 @@ import Carbon
 
     static func recorder() {
         precondition(defaults[.copyText]?.display == "⌥C" && defaults[.openHistory]?.display == "⌃⌥⌘V", "real defaults")
-        precondition(defaults.count == 2, "every other action starts unset")
+        precondition(defaults[.captureImageArea]?.display == "⇧⌘4" && defaults[.captureFullScreen]?.display == "⇧⌘3", "the Mac's screenshot keys")
+        precondition(defaults.count == 4, "every other action starts unset")
 
         func decide(_ key: Int, _ mods: Int, _ action: ShortcutAction = .captureTable) -> RecorderOutcome {
             RecorderOutcome.decide(keyCode: key, modifiers: mods, for: action, current: defaults, checker: noSystem)
@@ -43,8 +44,18 @@ import Carbon
         guard case .confirm = decide(kVK_ANSI_C, opt, .copyText) else {
             preconditionFailure("your own ⌥ key isn't 'taken', but still warns about special characters")
         }
-        guard case .refuse(let screenshot) = decide(kVK_ANSI_4, cmd | shift) else { preconditionFailure("⇧⌘4 is macOS's") }
-        precondition(screenshot.contains("⇧⌘4"), screenshot)
+        guard case .refuse(let screenshot) = decide(kVK_ANSI_4, cmd | shift) else { preconditionFailure("⇧⌘4 is Capture area's") }
+        precondition(screenshot.contains("Capture Image"), screenshot)
+        precondition(decide(kVK_ANSI_4, cmd | shift, .captureImageArea) == .save(KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmd | shift)))
+        let screenshotsOn = ShortcutClashChecker(systemShortcuts: { ShortcutClashChecker.screenshotCombos })
+        guard case let .confirm(_, note) = RecorderOutcome.decide(keyCode: kVK_ANSI_4, modifiers: cmd | shift, for: .captureImageArea,
+                                                                   current: defaults, checker: screenshotsOn) else {
+            preconditionFailure("with macOS's screenshots on, ask")
+        }
+        precondition(SettingsView.splitLead(note).lead == "macOS uses ⇧⌘4 for its own screenshots.", note)
+        precondition(SettingsView.splitLead(note).rest.hasPrefix("Turn those off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots"))
+        precondition(ShortcutAction.captureWindow.settingsSubtitle(keys: [.captureImageArea: "⇧⌘4"]) == "Or ⇧⌘4, then Space")
+        precondition(ShortcutAction.captureWindow.settingsSubtitle(keys: [:]) == nil, "no area key, no hint")
         guard case let .confirm(combo, message) = decide(kVK_ANSI_V, cmd | shift, .openHistory) else {
             preconditionFailure("⇧⌘V clashes with apps' Paste and Match Style: ask")
         }

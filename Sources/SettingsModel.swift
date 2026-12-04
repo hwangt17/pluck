@@ -43,6 +43,13 @@ extension ShortcutAction {
         default: return nil
         }
     }
+
+    /// The subtitle with the user's keys: Capture window points at the area key, then Space
+    /// (screencapture -i switches to a window on Space, as macOS's own ⇧⌘4 does).
+    func settingsSubtitle(keys: [ShortcutAction: String]) -> String? {
+        if self == .captureWindow, let area = keys[.captureImageArea] { return "Or \(area), then Space" }
+        return settingsSubtitle
+    }
 }
 
 /// What the recorder does with one key press.
@@ -84,8 +91,15 @@ func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> Int {
     return result
 }
 
-/// The recorder's footnote: ⇧⌘4 is the one people try first.
-let shortcutFootnote = "⇧⌘4 isn’t offered here: macOS uses it for screenshots, and ⌃⇧⌘4 already copies an area to the clipboard."
+/// The recorder's footnote: the screenshot keys are the Mac's own.
+let shortcutFootnote = "Area and full screen start on the Mac’s own screenshot keys, ⇧⌘4 and ⇧⌘3; Space after ⇧⌘4 switches to a window, as on any Mac."
+
+/// System Settings → Keyboard, where Keyboard Shortcuts → Screenshots lives. Opening it changes nothing.
+func openKeyboardShortcutsSettings() {
+    for link in ["x-apple.systempreferences:com.apple.Keyboard-Settings.extension", "x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts"] {
+        if let url = URL(string: link), NSWorkspace.shared.open(url) { return }
+    }
+}
 
 /// What "Fix copies from the terminal" does.
 let terminalFixFootnote = "Joins lines the terminal or Claude Code wrapped, drops Claude Code’s marks and margin, and turns box tables into Markdown. Code, lists and real line breaks stay. Undo in the pop-up, or ⌥↩ in History, gives back the copy as it was."
