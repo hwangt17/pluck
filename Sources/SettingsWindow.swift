@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -64,8 +65,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private func makeWindow() -> NSWindow {
         let controller = NSHostingController(rootView: SettingsView(model: model))
-        // The window takes the size of the tab's content.
-        controller.sizingOptions = .preferredContentSize
+        // The window takes the size of the tab's content, but Pluck sets it (`fitToContent`), a
+        // turn after the content changes: SwiftUI resizing the window from inside a layout pass
+        // loops until AppKit aborts (NSWindow _postWindowNeedsUpdateConstraints).
+        controller.sizingOptions = []
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titleVisibility = .hidden
@@ -74,9 +77,31 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.delegate = self
-        window.center()
         self.window = window
+        fitToContent(animate: false)
+        window.center()
+        sizing = model.objectWillChange.sink { [weak self] _ in
+            // objectWillChange fires before the change lands: measure on the next turn.
+            DispatchQueue.main.async { self?.fitToContent(animate: true) }
+        }
         return window
+    }
+
+    private var sizing: AnyCancellable?
+
+    /// Sizes the window to the current tab's content, keeping its top edge where it is.
+    private func fitToContent(animate: Bool) {
+        guard let window else { return }
+        var size = measuredSize(SettingsView(model: model))
+        guard size.width > 0, size.height > 0 else { return }
+        // The content runs under the transparent title bar (full-size content view), which keeps
+        // that strip as a safe area; a detached measurement has none, so add it back.
+        size.height += max(0, window.frame.height - window.contentLayoutRect.height)
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard abs(content.width - size.width) > 0.5 || abs(content.height - size.height) > 0.5 else { return }
+        var frame = window.frameRect(forContentRect: NSRect(origin: content.origin, size: size))
+        frame.origin.y = window.frame.maxY - frame.height
+        window.setFrame(frame, display: true, animate: animate && window.isVisible)
     }
 
     func windowDidResignKey(_ notification: Notification) { stopRecording() }
