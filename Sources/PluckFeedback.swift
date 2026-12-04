@@ -283,15 +283,32 @@ func todayCount(_ entries: [ClipEntry], now: Date, calendar: Calendar = .current
 // MARK: - Sounds
 
 /// A capture sound: one of macOS's own (Pop, Tink, Bottle, Morse, Purr, in /System/Library/Sounds
-/// since long before macOS 14), or a sound file shipped in the bundle's Resources/Sounds, which is
-/// offered only when it's there. `rawValue` is what UserDefaults keeps.
+/// since long before macOS 14), one of its camera sounds (Camera, Shutter, Grab: the files its own
+/// screenshots play, read from where macOS keeps them, never copied into Pluck), or a sound file
+/// shipped in the bundle's Resources/Sounds, which is offered only when it's there. `rawValue` is
+/// what UserDefaults keeps.
 struct PluckSound: Hashable, Identifiable {
     let rawValue: String
-    /// The bundled file, nil for a macOS sound.
+    /// The file it plays (a camera sound or one shipped with Pluck); nil for a macOS sound played by name.
     let url: URL?
 
     static let pop = PluckSound(rawValue: "pop", url: nil)
     static let builtIn: [PluckSound] = ["pop", "tink", "bottle", "morse", "purr"].map { PluckSound(rawValue: $0, url: nil) }
+
+    /// Where macOS keeps its screenshot and camera sounds.
+    static let systemSoundsFolder = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system",
+                                        isDirectory: true)
+    /// The camera sounds' names and files: Camera is the sound of macOS's own screenshots.
+    static let cameraFiles: [(name: String, file: String)] = [("camera", "Screen Capture.aif"), ("shutter", "Shutter.aif"), ("grab", "Grab.aif")]
+
+    /// Camera, Shutter and Grab, read from `folder`. Offered even when a file is missing: it plays Pop then.
+    static func cameras(in folder: URL = systemSoundsFolder) -> [PluckSound] {
+        cameraFiles.map { PluckSound(rawValue: $0.name, url: folder.appendingPathComponent($0.file)) }
+    }
+
+    static let cameraSounds: [PluckSound] = cameras()
+    /// The image captures' sound unless chosen.
+    static let camera = cameraSounds[0]
     static let bundledTypes: Set<String> = ["caf", "aiff", "aif", "wav", "m4a"]
 
     var id: String { rawValue }
@@ -300,15 +317,21 @@ struct PluckSound: Hashable, Identifiable {
     /// Sound files in `folder` (Resources/Sounds), by name, skipping any that share a macOS sound's name.
     static func bundled(in folder: URL?) -> [PluckSound] {
         guard let folder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
-        let taken = Set(builtIn.map(\.rawValue))
+        let taken = Set(builtIn.map(\.rawValue) + cameraFiles.map(\.name))
         return files.filter { bundledTypes.contains($0.pathExtension.lowercased()) }
             .map { PluckSound(rawValue: $0.deletingPathExtension().lastPathComponent.lowercased(), url: $0) }
             .filter { !taken.contains($0.rawValue) }
             .sorted { $0.rawValue < $1.rawValue }
     }
 
-    /// What Settings offers: macOS's sounds, then any shipped with Pluck.
-    static let available: [PluckSound] = builtIn + bundled(in: Bundle.main.resourceURL?.appendingPathComponent("Sounds", isDirectory: true))
+    /// Sounds shipped with Pluck (none unless Resources/Sounds has some).
+    static let shipped: [PluckSound] = bundled(in: Bundle.main.resourceURL?.appendingPathComponent("Sounds", isDirectory: true))
+
+    /// What the text sound's menu offers: macOS's sounds, its camera sounds, then any shipped with Pluck.
+    static let available: [PluckSound] = builtIn + cameraSounds + shipped
+
+    /// What the image capture sound's menu offers: the same sounds, camera sounds first.
+    static let forImages: [PluckSound] = cameraSounds + builtIn + shipped
 
     /// The offered sound stored as `rawValue`; nil for one no longer offered.
     init?(rawValue: String, from offered: [PluckSound] = PluckSound.available) {
@@ -324,12 +347,22 @@ struct PluckSound: Hashable, Identifiable {
     /// Loaded once each and kept: an NSSound stops when it's released.
     private static var loaded: [String: NSSound] = [:]
 
+    /// The sound to play: a file's (by reference, so macOS's own files aren't copied), else the macOS
+    /// sound by name; Pop when the file is missing or unreadable.
+    func makeSound() -> NSSound? {
+        if let url {
+            guard FileManager.default.fileExists(atPath: url.path), let sound = NSSound(contentsOf: url, byReference: true) else { return NSSound(named: "Pop") }
+            return sound
+        }
+        return NSSound(named: title) ?? NSSound(named: "Pop")
+    }
+
     func play() {
         let sound: NSSound?
         if let hit = Self.loaded[rawValue] {
             sound = hit
         } else {
-            sound = url.flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: title) ?? NSSound(named: "Pop")
+            sound = makeSound()
             Self.loaded[rawValue] = sound
         }
         sound?.stop()
@@ -351,6 +384,7 @@ final class GeneralSettings {
         static let accuracyLogMB = "accuracyLogMB"
         static let menuBarIcon = "menuBarIcon"
         static let sound = "sound"
+        static let imageSound = "imageSound"
     }
 
     static let standard = GeneralSettings()
@@ -410,7 +444,14 @@ final class GeneralSettings {
         set { defaults.set(newValue.rawValue, forKey: Key.sound) }
     }
 
-    /// A soft pop with the hen on a successful capture. On unless turned off.
+    /// Which sound a successful image capture (area, window, full screen) plays (when `playSound` is
+    /// on). Camera unless chosen; a sound no longer offered reads as Camera.
+    var imageSound: PluckSound {
+        get { defaults.string(forKey: Key.imageSound).flatMap { PluckSound(rawValue: $0) } ?? .camera }
+        set { defaults.set(newValue.rawValue, forKey: Key.imageSound) }
+    }
+
+    /// A sound with the hen on a successful capture: `sound` for text, `imageSound` for images. On unless turned off.
     var playSound: Bool {
         get { defaults.object(forKey: Key.playSound) == nil ? true : defaults.bool(forKey: Key.playSound) }
         set { defaults.set(newValue, forKey: Key.playSound) }

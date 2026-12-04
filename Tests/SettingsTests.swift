@@ -14,7 +14,27 @@ import Carbon
         permissionCenter()
         onboardingFlow()
         onboardingState()
+        settingsFits()
         print("Settings tests passed")
+    }
+
+    /// Every tab draws, and General (with the accuracy log on, so its Show button shows) fits in 830 pt
+    /// with the window's title strip, as the window controller sizes it.
+    static func settingsFits() {
+        MainActor.assumeIsolated {
+            _ = NSApplication.shared
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600),
+                                  styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
+            let strip = max(0, window.frame.height - window.contentLayoutRect.height)
+            for tab in SettingsTab.allCases {
+                let size = measuredSize(SettingsView(model: ScreenRenderer.settingsModel(tab)))
+                precondition(size.width > 0 && size.height > 0, "\(tab) draws")
+                if tab == .general {
+                    print("General: \(Int(size.height + strip)) pt tall (title strip \(Int(strip)))")
+                    precondition(size.height + strip <= 830, "General fits 830 pt: \(size.height + strip)")
+                }
+            }
+        }
     }
 
     static let noSystem = ShortcutClashChecker(systemShortcuts: { [] })

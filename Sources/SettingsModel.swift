@@ -102,10 +102,10 @@ func openKeyboardShortcutsSettings() {
 }
 
 /// What "Fix copies from the terminal" does.
-let terminalFixFootnote = "Joins wrapped lines, drops Claude Code’s marks and margin, and turns box tables into Markdown; code, lists and real line breaks stay. Undo in the pop-up, or ⌥↩ in History, gives back the copy as it was."
+let terminalFixFootnote = "Joins wrapped lines, drops Claude Code’s marks and margin, and turns box tables into Markdown; code, lists and real line breaks stay. Undo in the pop-up, or ⌥↩ in History."
 
 /// What "Keep an accuracy log" keeps, and where it stays.
-let accuracyLogFootnote = "Keeps each ⌥C’s picture, the text read from its pixels and the app’s own text, so you can see how well Pluck reads. Two weeks and 200 MB at most; apps in “Never save from” are skipped. Turning it off deletes it. Nothing leaves this Mac."
+let accuracyLogFootnote = "Keeps each ⌥C’s picture and both readings. Two weeks and 200 MB at most; apps in “Never save from” are skipped. Turning it off deletes it. Nothing leaves this Mac."
 
 /// "Keep copies for": 0 = forever.
 let keepDayChoices: [(title: String, value: Int)] = [("Forever", 0), ("7 days", 7), ("30 days", 30), ("90 days", 90)]

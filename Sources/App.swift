@@ -670,7 +670,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .table(let rows, _, _): onboarding.practiceSucceeded(lines: rows)
             default: break
             }
-            if general.playSound { general.sound.play() }
+            if general.playSound {
+                // Images (area, window, full screen) have their own sound.
+                if case .image = report { general.imageSound.play() } else { general.sound.play() }
+            }
             showCard(.card(for: report))
         case .cancelled:
             // Esc: nothing to say, unless the capture failed for want of Screen Recording.
