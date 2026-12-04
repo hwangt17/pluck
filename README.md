@@ -36,12 +36,14 @@ You can change or remove every shortcut in Settings → Shortcuts. Pluck warns y
 | Action | Default |
 | --- | --- |
 | Copy Text or Table (drag over anything) | ⌥C |
-| Capture Image (drag an area; press Space to pick a window) | ⌘⇧4 |
-| Capture Full Screen (the display under the pointer) | ⌘⇧3 |
+| Capture Image (drag an area; press Space to pick a window) | ⇧⌘4 |
+| Capture Full Screen (the display under the pointer) | ⇧⌘3 |
 | Clipboard History | ⌃⌥⌘V |
 | Capture Table | not set |
 | Copy Table as Markdown | not set |
 | Copy Terminal Area Exactly | not set |
+
+⇧⌘4 and ⇧⌘3 are also macOS's own screenshot keys. While those are on, macOS gets the keys first: turn them off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots (Settings → Shortcuts has a button for it), or give Pluck different keys.
 | Capture Window | not set |
 
 These keys work in the History window:
