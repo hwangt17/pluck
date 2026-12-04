@@ -562,6 +562,7 @@ struct PanelView: View {
         .scrollPosition(id: $pager.page)
         .scrollDisabled(ids.count < 2)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .id(pager.generation)
     }
 
     private func recentPage(_ item: RecentCard, _ p: PluckPalette) -> some View {

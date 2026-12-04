@@ -84,6 +84,10 @@ func recentCards(_ entries: [ClipEntry], now: Date, calendar: Calendar = .curren
 /// copy, and a redraw (Pause, for example) keeps the page while its entry is still listed.
 final class PanelPager: ObservableObject {
     @Published var page: UUID?
+    /// Changes when the pages start over (the panel opening, or the card coming back after Pause):
+    /// the carousel's scroll view is rebuilt then, so it can't keep showing an old position while
+    /// `page` says the newest (a new scroll view starts at the first page).
+    @Published private(set) var generation = 0
 
     init(page: UUID? = nil) { self.page = page }
 
@@ -95,8 +99,17 @@ final class PanelPager: ObservableObject {
 
     func index(in ids: [UUID]) -> Int? { current(in: ids).flatMap(ids.firstIndex(of:)) }
 
-    /// Back to the newest copy (the panel opening).
-    func reset(_ ids: [UUID]) { page = ids.first }
+    /// Back to the newest copy, with a fresh scroll view (the panel opening).
+    func reset(_ ids: [UUID]) {
+        page = ids.first
+        generation += 1
+    }
+
+    /// A redraw of an open panel: the card coming back (it was hidden while paused) starts over;
+    /// otherwise the page stays.
+    func redraw(_ ids: [UUID], shownBefore old: [UUID]) {
+        if old.isEmpty && !ids.isEmpty { reset(ids) } else { keep(ids) }
+    }
 
     /// The same page if it's still listed, the newest one otherwise.
     func keep(_ ids: [UUID]) {
@@ -121,13 +134,20 @@ final class PanelThumbnails: ObservableObject {
     @Published private(set) var images: [UUID: NSImage] = [:]
     private let cache = NSCache<NSUUID, NSImage>()
     private var loading = Set<UUID>()
+    private let maxPixels: Int
 
-    init() { cache.countLimit = 24 }
+    /// `maxPixels`: the long side, in pixels (the panel's 104 × 64 pt thumbnails need 256; Quick
+    /// Look's fit-size view more).
+    init(maxPixels: Int = 256) {
+        self.maxPixels = maxPixels
+        cache.countLimit = 24
+    }
 
     /// Thumbnails for the image entries among `entries`. `load` hands over an entry's stored data on
     /// the main queue (ClipStore.loadItems reads it on a background queue).
     func prepare(_ entries: [ClipEntry], load: (ClipEntry, @escaping ([[String: Data]]?) -> Void) -> Void) {
         var shown: [UUID: NSImage] = [:]
+        let maxPixels = self.maxPixels
         for entry in entries where entry.kind == .image {
             let id = entry.id
             if let cached = cache.object(forKey: id as NSUUID) { shown[id] = cached; continue }
@@ -135,7 +155,7 @@ final class PanelThumbnails: ObservableObject {
             load(entry) { [weak self] items in
                 let data = items?.first.flatMap { $0[NSPasteboard.PasteboardType.png.rawValue] ?? $0[NSPasteboard.PasteboardType.tiff.rawValue] }
                 DispatchQueue.global(qos: .utility).async {
-                    let image = data.flatMap { makeThumbnail($0, maxPixels: 256) }?.image
+                    let image = data.flatMap { makeThumbnail($0, maxPixels: maxPixels) }?.image
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.loading.remove(id)

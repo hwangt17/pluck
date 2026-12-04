@@ -75,8 +75,9 @@ final class MenuPanelController: NSObject, NSWindowDelegate {
     /// Redraws an open panel (after Pause, for example) without moving it.
     func update(model: PanelModel, actions: PanelActions) {
         guard panel.isVisible else { return }
+        let old = recentIDs
         recentIDs = Self.carouselIDs(model)
-        pager.keep(recentIDs)
+        pager.redraw(recentIDs, shownBefore: old)
         hosting.rootView = PanelView(model: model, actions: actions, pager: pager, thumbnails: thumbnails)
         layout()
     }

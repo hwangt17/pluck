@@ -112,6 +112,25 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String, line
         pager.reset(ids)
         check(pager.page == ids[0], "opening again starts on the newest")
         check(!PanelPager().move(by: 1, in: [ids[0]]), "one page doesn't turn")
+
+        // The scroll view is rebuilt (at its first page) whenever the pages start over.
+        let start = pager.generation
+        pager.page = ids[2]
+        pager.reset(ids)
+        check(pager.generation == start + 1 && pager.page == ids[0], "opening rebuilds and shows the newest")
+        // Copy again on an older page moves it to the top; opening again must rebuild even though
+        // the page id it lands on is the one already held.
+        pager.page = ids[2]
+        let moved = [ids[2], ids[0], ids[1]]
+        pager.reset(moved)
+        check(pager.generation == start + 2 && pager.page == ids[2], "same id, still rebuilt")
+        pager.move(by: 1, in: moved)
+        pager.redraw(moved, shownBefore: moved)
+        check(pager.generation == start + 2 && pager.page == ids[0], "a redraw keeps the page and the scroll view")
+        pager.redraw([], shownBefore: moved)
+        check(pager.generation == start + 2, "paused: the card is hidden, nothing to rebuild")
+        pager.redraw(moved, shownBefore: [])
+        check(pager.generation == start + 3 && pager.page == ids[2], "resumed: the card comes back on the newest, rebuilt")
     }
 
     /// Copy again on a page restores that entry (the restore History uses) and moves it to the top,
