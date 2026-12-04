@@ -165,7 +165,7 @@ struct SettingsView: View {
                     PluckToggle(isOn: model.playSound, action: model.onPlaySound)
                 }
                 SettingRow(title: "Sound", subtitle: model.playSound ? "Choosing one plays it" : "Turn on “Play a sound” to choose") {
-                    ChipMenu(options: PluckSound.allCases.map { (title: $0.title, value: $0) }, selected: model.sound, onSelect: model.onSound)
+                    ChipMenu(options: PluckSound.available.map { (title: $0.title, value: $0) }, selected: model.sound, onSelect: model.onSound)
                         .disabled(!model.playSound)
                         .opacity(model.playSound ? 1 : 0.45)
                 }

@@ -208,19 +208,28 @@ import AppKit
         let reread = GeneralSettings(defaults: defaults)
         precondition(!reread.showPluckedPopup && !reread.playSound)
 
-        // The sound: Pop unless chosen, kept under "sound", anything unknown reads as Pop.
+        // The sound: Pop unless chosen, kept under "sound", anything not offered reads as Pop.
         precondition(reread.sound == .pop, "Pop by default")
-        reread.sound = .cluck
-        precondition(GeneralSettings(defaults: defaults).sound == .cluck && defaults.string(forKey: "sound") == "cluck")
-        defaults.set("moo", forKey: "sound")
-        precondition(GeneralSettings(defaults: defaults).sound == .pop)
-        precondition(PluckSound.allCases.map(\.title) == ["Pop", "Cluck", "Pluck", "Feather", "Peck"])
-        precondition(PluckSound.pop.url == nil, "Pop is macOS's own")
-        // Pluck's own sounds ship in Resources/Sounds: short, mono or stereo, and under 0.4 s.
-        for sound in PluckSound.allCases where sound != .pop {
-            let url = URL(fileURLWithPath: "Resources/Sounds/\(sound.rawValue).caf")
-            guard let file = NSSound(contentsOf: url, byReference: true) else { preconditionFailure("\(sound) is missing") }
-            precondition(file.duration > 0.05 && file.duration < 0.4, "\(sound) is short")
+        reread.sound = PluckSound(rawValue: "tink")!
+        precondition(GeneralSettings(defaults: defaults).sound.rawValue == "tink" && defaults.string(forKey: "sound") == "tink")
+        for gone in ["cluck", "pluck", "feather", "peck", "moo"] {
+            defaults.set(gone, forKey: "sound")
+            precondition(GeneralSettings(defaults: defaults).sound == .pop, "\(gone) is no longer offered: Pop")
         }
+        precondition(PluckSound.builtIn.map(\.title) == ["Pop", "Tink", "Bottle", "Morse", "Purr"])
+        for sound in PluckSound.builtIn {
+            precondition(sound.url == nil && NSSound(named: sound.title) != nil, "\(sound.title) is a macOS sound")
+        }
+        // Bundled sounds: listed when a file is there, not otherwise, never shadowing a macOS name.
+        precondition(PluckSound.bundled(in: nil).isEmpty)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PluckSounds-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        precondition(PluckSound.bundled(in: folder).isEmpty, "an empty folder offers nothing")
+        for name in ["Hen.caf", "pop.aiff", "notes.txt"] { FileManager.default.createFile(atPath: folder.appendingPathComponent(name).path, contents: Data()) }
+        let found = PluckSound.bundled(in: folder)
+        precondition(found.map(\.rawValue) == ["hen"] && found[0].url?.lastPathComponent == "Hen.caf", "\(found.map(\.rawValue))")
+        let offered = PluckSound.builtIn + found
+        precondition(PluckSound(rawValue: "hen", from: offered)?.url != nil && PluckSound(rawValue: "hen") == nil, "listed only where shipped")
     }
 }

@@ -282,28 +282,55 @@ func todayCount(_ entries: [ClipEntry], now: Date, calendar: Calendar = .current
 
 // MARK: - Sounds
 
-/// The capture sounds. Pop is macOS's own; the others are Pluck's (Resources/Sounds/*.caf, made by
-/// scripts/make_sounds.py from oscillators and noise, nothing recorded).
-enum PluckSound: String, CaseIterable, Identifiable {
-    case pop, cluck, pluck, feather, peck
+/// A capture sound: one of macOS's own (Pop, Tink, Bottle, Morse, Purr, in /System/Library/Sounds
+/// since long before macOS 14), or a sound file shipped in the bundle's Resources/Sounds, which is
+/// offered only when it's there. `rawValue` is what UserDefaults keeps.
+struct PluckSound: Hashable, Identifiable {
+    let rawValue: String
+    /// The bundled file, nil for a macOS sound.
+    let url: URL?
+
+    static let pop = PluckSound(rawValue: "pop", url: nil)
+    static let builtIn: [PluckSound] = ["pop", "tink", "bottle", "morse", "purr"].map { PluckSound(rawValue: $0, url: nil) }
+    static let bundledTypes: Set<String> = ["caf", "aiff", "aif", "wav", "m4a"]
 
     var id: String { rawValue }
     var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
 
-    /// Loaded once each and kept: an NSSound stops when it's released.
-    private static var loaded: [PluckSound: NSSound] = [:]
-
-    var url: URL? {
-        self == .pop ? nil : Bundle.main.url(forResource: rawValue, withExtension: "caf", subdirectory: "Sounds")
+    /// Sound files in `folder` (Resources/Sounds), by name, skipping any that share a macOS sound's name.
+    static func bundled(in folder: URL?) -> [PluckSound] {
+        guard let folder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
+        let taken = Set(builtIn.map(\.rawValue))
+        return files.filter { bundledTypes.contains($0.pathExtension.lowercased()) }
+            .map { PluckSound(rawValue: $0.deletingPathExtension().lastPathComponent.lowercased(), url: $0) }
+            .filter { !taken.contains($0.rawValue) }
+            .sorted { $0.rawValue < $1.rawValue }
     }
+
+    /// What Settings offers: macOS's sounds, then any shipped with Pluck.
+    static let available: [PluckSound] = builtIn + bundled(in: Bundle.main.resourceURL?.appendingPathComponent("Sounds", isDirectory: true))
+
+    /// The offered sound stored as `rawValue`; nil for one no longer offered.
+    init?(rawValue: String, from offered: [PluckSound] = PluckSound.available) {
+        guard let match = offered.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = match
+    }
+
+    private init(rawValue: String, url: URL?) {
+        self.rawValue = rawValue
+        self.url = url
+    }
+
+    /// Loaded once each and kept: an NSSound stops when it's released.
+    private static var loaded: [String: NSSound] = [:]
 
     func play() {
         let sound: NSSound?
-        if let hit = Self.loaded[self] {
+        if let hit = Self.loaded[rawValue] {
             sound = hit
         } else {
-            sound = url.flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: "Pop")
-            Self.loaded[self] = sound
+            sound = url.flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: title) ?? NSSound(named: "Pop")
+            Self.loaded[rawValue] = sound
         }
         sound?.stop()
         sound?.play()
@@ -376,9 +403,10 @@ final class GeneralSettings {
         set { defaults.set(newValue.rawValue, forKey: Key.menuBarIcon) }
     }
 
-    /// Which sound a successful capture plays (when `playSound` is on). Pop unless chosen.
+    /// Which sound a successful capture plays (when `playSound` is on). Pop unless chosen; a sound no
+    /// longer offered (such as the synthesized ones an earlier build had) reads as Pop.
     var sound: PluckSound {
-        get { defaults.string(forKey: Key.sound).flatMap(PluckSound.init(rawValue:)) ?? .pop }
+        get { defaults.string(forKey: Key.sound).flatMap { PluckSound(rawValue: $0) } ?? .pop }
         set { defaults.set(newValue.rawValue, forKey: Key.sound) }
     }
 
