@@ -22,6 +22,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var fixTerminalCopies = true
     @Published var exactTextSwitches = true
     @Published var keepAccuracyLog = false
+    @Published var menuBarIcon: MenuBarIcon = .face
 
     // Shortcuts
     @Published var keys: [ShortcutAction: String] = [:]
@@ -58,6 +59,7 @@ final class SettingsViewModel: ObservableObject {
     var onExactTextSwitches: () -> Void = {}
     var onKeepAccuracyLog: () -> Void = {}
     var onShowAccuracyLog: () -> Void = {}
+    var onMenuBarIcon: (MenuBarIcon) -> Void = { _ in }
     var onRecord: (ShortcutAction) -> Void = { _ in }
     var onUseAnyway: () -> Void = {}
     var onKeepOld: () -> Void = {}
@@ -156,6 +158,9 @@ struct SettingsView: View {
                 }
                 SettingRow(title: "Play a sound", subtitle: "A soft pop") {
                     PluckToggle(isOn: model.playSound, action: model.onPlaySound)
+                }
+                SettingRow(title: "Menu bar icon", subtitle: nil) {
+                    MenuBarIconPicker(selected: model.menuBarIcon, onSelect: model.onMenuBarIcon)
                 }
             }
             Footnote(text: "Problems always show a pop-up, even with the “Plucked” pop-up off.")
@@ -344,6 +349,40 @@ struct SettingsView: View {
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(p.card))
             .padding(.top, 18)
             Footnote(text: model.copyright + ". Everything Pluck reads stays on this Mac.")
+        }
+    }
+}
+
+/// Menu bar icon: the three hens as small menu bar swatches (drawn by the menu bar's own code), each
+/// with its name; the chosen one is ringed in orange.
+struct MenuBarIconPicker: View {
+    @Environment(\.colorScheme) private var scheme
+    var selected: MenuBarIcon
+    var onSelect: (MenuBarIcon) -> Void
+
+    var body: some View {
+        let p = PluckPalette.of(scheme)
+        HStack(spacing: 6) {
+            ForEach(MenuBarIcon.allCases) { icon in
+                let on = icon == selected
+                Button { onSelect(icon) } label: {
+                    VStack(spacing: 4) {
+                        GlyphView(frame: GlyphFrame(.idle), size: 18, color: p.ink, style: icon)
+                            .frame(width: 44, height: 26)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(p.chip))
+                        Text(icon.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(on ? p.eyebrow : p.muted)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.top, 5)
+                    .padding(.bottom, 4)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? p.soft : Color.clear))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(on ? p.accent : Color.clear, lineWidth: 1.5))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(icon.title) menu bar icon")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
         }
     }
 }

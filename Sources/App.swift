@@ -130,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         welcome.historyKey = { [weak self] in self?.shortcuts.combo(for: .openHistory)?.display }
         welcome.captureText = { [weak self] in self?.capture(as: .text) }
         welcome.accessChanged = { [weak self] in self?.refreshScreenAccess() }
+        welcome.menuBarIcon = { [weak self] in self?.general.menuBarIcon ?? .face }
         return welcome
     }
 
@@ -214,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.action = #selector(statusItemClicked)
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         glyph = GlyphAnimator(button: statusItem.button)
+        glyph.style = general.menuBarIcon
         glyph.update { $0.historyPaused = historyPaused }
         let menu = NSMenu()
         addItem("Copy Text or Table", action: #selector(captureText), for: .copyText, to: menu)
@@ -343,6 +345,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         window.togglePause = { [weak self] in self?.toggleHistory() }
         window.historyChanged = { [weak self] in self?.history.refresh() }
+        window.menuBarIconChanged = { [weak self] in
+            guard let self else { return }
+            self.glyph.style = self.general.menuBarIcon
+        }
         window.showError = { [weak self] message in self?.showError(message) }
         return window
     }

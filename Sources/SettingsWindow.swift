@@ -13,6 +13,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     var togglePause: () -> Void = {}
     /// History changed here (cleared, trimmed): redraw the History window.
     var historyChanged: () -> Void = {}
+    /// Menu bar icon changed here: redraw the status item.
+    var menuBarIconChanged: () -> Void = {}
     var showError: (String) -> Void = { _ in }
 
     private let store: ClipStore
@@ -135,6 +137,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         model.fixTerminalCopies = general.fixTerminalCopies
         model.exactTextSwitches = general.exactTextSwitches
         model.keepAccuracyLog = general.keepAccuracyLog
+        model.menuBarIcon = general.menuBarIcon
         model.keys = shortcuts.all.mapValues(\.display)
         model.saving = !history.historyPaused
         model.keepDays = history.keepDays
@@ -217,6 +220,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             } catch {
                 self?.showError("Could not open the accuracy log: \(error.localizedDescription)")
             }
+        }
+        model.onMenuBarIcon = { [weak self] icon in
+            guard let self else { return }
+            self.general.menuBarIcon = icon
+            self.menuBarIconChanged()
+            self.refresh()
         }
         model.onRecord = { [weak self] action in self?.record(action) }
         model.onUseAnyway = { [weak self] in

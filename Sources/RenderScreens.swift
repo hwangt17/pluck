@@ -186,6 +186,7 @@ enum ScreenRenderer {
         model.playSound = true
         model.fixTerminalCopies = true
         model.keepAccuracyLog = true // shows the Show accuracy log row
+        model.menuBarIcon = .face
         model.keys = sampleKeys().compactMapValues { $0 }
         model.saving = true
         model.keepDays = 0
@@ -332,8 +333,9 @@ enum ScreenRenderer {
         print(url.path)
     }
 
-    /// Each glyph state at 1× and 2× (real pixels, as the menu bar draws them), plus a magnified
-    /// sheet: rows = states, columns = 1× and 2× on a light and a dark menu bar.
+    /// Each glyph state in each Menu bar icon style at 1× and 2× (real pixels, as the menu bar draws
+    /// them), plus a magnified sheet per style: rows = states, columns = 1× and 2× on a light and a
+    /// dark menu bar. Face keeps the old names (glyph-idle@2x.png); the others add theirs.
     private static func renderGlyphs(to dir: URL) {
         let frames: [(String, GlyphFrame)] = [
             ("idle", GlyphFrame(.idle)), ("aim", GlyphFrame(.aim)), ("read", GlyphFrame(.read)),
@@ -341,50 +343,57 @@ enum ScreenRenderer {
             ("plucked-peck", GlyphFrame.at(.plucked, time: 0.2, reduceMotion: false)), ("paused", GlyphFrame(.paused)),
             ("alert", GlyphFrame(.alert))
         ]
-        var tiles: [[CGImage]] = []
-        for (name, frame) in frames {
-            var row: [CGImage] = []
-            for scale in [1, 2] {
-                guard let raw = glyphBitmap(frame, scale: scale) else { continue }
-                writePNG(raw, to: dir.appendingPathComponent("glyph-\(name)@\(scale)x.png"))
-                row.append(raw)
+        for style in MenuBarIcon.allCases {
+            let prefix = style == .face ? "glyph" : "glyph-\(style.rawValue)"
+            var tiles: [[CGImage]] = []
+            for (name, frame) in frames {
+                var row: [CGImage] = []
+                for scale in [1, 2] {
+                    guard let raw = glyphBitmap(frame, style: style, scale: scale) else { continue }
+                    writePNG(raw, to: dir.appendingPathComponent("\(prefix)-\(name)@\(scale)x.png"))
+                    row.append(raw)
+                }
+                tiles.append(row)
             }
-            tiles.append(row)
-        }
-        // Magnified sheet, nearest neighbour so the pixels stay visible.
-        let cell = 144, gap = 12
-        let columns = 4
-        let width = columns * cell + (columns + 1) * gap, height = tiles.count * cell + (tiles.count + 1) * gap
-        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        ctx.setFillColor(NSColor(white: 0.6, alpha: 1).cgColor)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        ctx.interpolationQuality = .none
-        for (r, row) in tiles.enumerated() {
-            for (c, background, ink) in [(0, 0.93, 0.0), (1, 0.93, 0.0), (2, 0.16, 1.0), (3, 0.16, 1.0)] {
-                let image = row[c % 2]
-                let rect = CGRect(x: gap + c * (cell + gap), y: height - (r + 1) * (cell + gap), width: cell, height: cell)
-                ctx.setFillColor(NSColor(white: background, alpha: 1).cgColor)
-                ctx.fill(rect)
-                // Template: tint the glyph's alpha with the menu bar's ink.
-                ctx.saveGState()
-                ctx.clip(to: rect, mask: image)
-                ctx.setFillColor(NSColor(white: ink, alpha: 1).cgColor)
-                ctx.fill(rect)
-                ctx.restoreGState()
+            // Magnified sheet, nearest neighbour so the pixels stay visible.
+            let cell = 144, gap = 12
+            let columns = 4
+            let width = columns * cell + (columns + 1) * gap, height = tiles.count * cell + (tiles.count + 1) * gap
+            guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            ctx.setFillColor(NSColor(white: 0.6, alpha: 1).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.interpolationQuality = .none
+            for (r, row) in tiles.enumerated() where row.count == 2 {
+                for (c, background, ink) in [(0, 0.93, 0.0), (1, 0.93, 0.0), (2, 0.16, 1.0), (3, 0.16, 1.0)] {
+                    let image = row[c % 2]
+                    let rect = CGRect(x: gap + c * (cell + gap), y: height - (r + 1) * (cell + gap), width: cell, height: cell)
+                    ctx.setFillColor(NSColor(white: background, alpha: 1).cgColor)
+                    ctx.fill(rect)
+                    if style.isTemplate {
+                        // Template: tint the glyph's alpha with the menu bar's ink.
+                        ctx.saveGState()
+                        ctx.clip(to: rect, mask: image)
+                        ctx.setFillColor(NSColor(white: ink, alpha: 1).cgColor)
+                        ctx.fill(rect)
+                        ctx.restoreGState()
+                    } else {
+                        ctx.draw(image, in: rect)
+                    }
+                }
             }
+            if let sheet = ctx.makeImage() { writePNG(sheet, to: dir.appendingPathComponent("\(prefix)-sheet.png")) }
         }
-        if let sheet = ctx.makeImage() { writePNG(sheet, to: dir.appendingPathComponent("glyph-sheet.png")) }
     }
 
-    private static func glyphBitmap(_ frame: GlyphFrame, scale: Int) -> CGImage? {
+    private static func glyphBitmap(_ frame: GlyphFrame, style: MenuBarIcon, scale: Int) -> CGImage? {
         let px = 18 * scale
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
         rep.size = NSSize(width: 18, height: 18)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        PluckGlyph.image(frame).draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
+        PluckGlyph.image(frame, style: style).draw(in: NSRect(x: 0, y: 0, width: 18, height: 18))
         NSGraphicsContext.restoreGraphicsState()
         return rep.cgImage
     }

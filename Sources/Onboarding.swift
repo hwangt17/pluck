@@ -105,6 +105,8 @@ final class OnboardingViewModel: ObservableObject {
     @Published var waking = false
     @Published var copyKey: String?
     @Published var historyKey: String?
+    /// The hen the menu bar shows (Settings → Menu bar icon), for the last step's row.
+    @Published var menuBarIcon: MenuBarIcon = .face
 
     var onWake: () -> Void = {}
     var onContinue: () -> Void = {}
@@ -369,7 +371,7 @@ struct OnboardingView: View {
             CardList {
                 SettingRow(title: "Copy text", subtitle: nil) { KeyCap(text: model.copyKey ?? "Set key", dimmed: model.copyKey == nil) }
                 SettingRow(title: "History", subtitle: nil) { KeyCap(text: model.historyKey ?? "Set key", dimmed: model.historyKey == nil) }
-                SettingRow(title: "Menu bar", subtitle: nil) { GlyphView(frame: GlyphFrame(.idle), size: 18, color: p.ink) }
+                SettingRow(title: "Menu bar", subtitle: nil) { GlyphView(frame: GlyphFrame(.idle), size: 18, color: p.ink, style: model.menuBarIcon) }
             }
             .padding(.top, 12)
             Spacer(minLength: 8)
@@ -384,6 +386,7 @@ struct OnboardingView: View {
 final class OnboardingController: NSObject, NSWindowDelegate {
     var copyKey: () -> String? = { nil }
     var historyKey: () -> String? = { nil }
+    var menuBarIcon: () -> MenuBarIcon = { .face }
     /// Starts a Copy Text capture (the practice step's button when ⌥C is unset).
     var captureText: () -> Void = {}
     /// The screen step was finished: Pluck's glyph and panel should look again.
@@ -464,6 +467,8 @@ final class OnboardingController: NSObject, NSWindowDelegate {
         model.accessibility = permissions.isGranted(.accessibility)
         model.copyKey = copyKey()
         model.historyKey = historyKey()
+        let icon = menuBarIcon()
+        if model.menuBarIcon != icon { model.menuBarIcon = icon }
     }
 
     private func startPolling() {
