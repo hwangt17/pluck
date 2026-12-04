@@ -168,6 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         undoOriginal = original
         capturePointer = nil
         captureSelection = nil
+        // A copy Pluck reformatted is a copy that worked: the copy sound, as after a capture. (Pluck's
+        // own captures are never reformatted, so this doesn't play twice; an unchanged ⌘C stays silent.)
+        if general.playSound { general.sound.play() }
         showCard(.card(for: .formatFixed(changes: fix.changes)))
         history.refresh()
     }
