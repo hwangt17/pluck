@@ -287,15 +287,42 @@ final class HenPopMotion: ObservableObject {
 
 /// A speech bubble with its tail at the bottom left, pointing back at the hen.
 struct ShoutBubble: Shape {
+    static let tail: CGFloat = 7
+
+    /// One outline, the tail taking the place of the bottom-left corner, so body and tail can't
+    /// part (two overlapping subpaths drawn in opposite directions leave a seam).
     func path(in rect: CGRect) -> Path {
-        let tail: CGFloat = 6
+        let tail = Self.tail
         let body = CGRect(x: rect.minX + tail, y: rect.minY, width: rect.width - tail, height: rect.height - tail)
-        var path = Path(roundedRect: body, cornerRadius: min(10, body.height / 2), style: .continuous)
-        path.move(to: CGPoint(x: body.minX + 6, y: body.maxY - 1))
+        let r = min(10, body.height / 2)
+        var path = Path()
+        path.move(to: CGPoint(x: body.minX, y: body.minY + r))
+        path.addArc(tangent1End: CGPoint(x: body.minX, y: body.minY), tangent2End: CGPoint(x: body.minX + r, y: body.minY), radius: r)
+        path.addLine(to: CGPoint(x: body.maxX - r, y: body.minY))
+        path.addArc(tangent1End: CGPoint(x: body.maxX, y: body.minY), tangent2End: CGPoint(x: body.maxX, y: body.minY + r), radius: r)
+        path.addLine(to: CGPoint(x: body.maxX, y: body.maxY - r))
+        path.addArc(tangent1End: CGPoint(x: body.maxX, y: body.maxY), tangent2End: CGPoint(x: body.maxX - r, y: body.maxY), radius: r)
+        path.addLine(to: CGPoint(x: body.minX + 16, y: body.maxY))
         path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: body.minX + 15, y: body.maxY - 1))
+        path.addLine(to: CGPoint(x: body.minX, y: body.maxY - r * 0.7))
         path.closeSubpath()
         return path
+    }
+}
+
+/// The hen pop-up's button: a small white pill, quieter than the bubble it sits under.
+struct HenPopButtonLabel: View {
+    var title: String
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Color(hex: 0xD4561A))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(Color.white))
+            .overlay(Capsule().strokeBorder(Color.black.opacity(0.1), lineWidth: 0.5))
+            .contentShape(Capsule())
     }
 }
 
@@ -331,25 +358,25 @@ struct HenPop: View {
                 .scaleEffect(x: hen ? 1 : 0.5, y: hen ? 1 : 0.3, anchor: .bottom)
                 .offset(y: hen || still ? 0 : 10)
                 .opacity(hen ? 1 : 0)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(card.shout)
                     .font(.system(size: 14, weight: .black))
                     .tracking(-0.3)
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 10)
                     .padding(.top, 5)
-                    .padding(.bottom, 5 + 6)
-                    .padding(.leading, 6)
+                    .padding(.bottom, 5 + ShoutBubble.tail)
+                    .padding(.leading, ShoutBubble.tail)
                     .background(ShoutBubble().fill(Color(hex: 0xE5531A)))
                     .scaleEffect(bubble ? 1 : 0.2, anchor: .bottomLeading)
                     .rotationEffect(.degrees(bubble || still ? -5 : -18), anchor: .bottomLeading)
                     .opacity(bubble ? 1 : 0)
                 if let button = card.button {
                     Button { onButton(button) } label: {
-                        PluckButtonLabel(title: button.title, stretch: false)
+                        HenPopButtonLabel(title: button.title)
                     }
                     .buttonStyle(.plain)
-                    .padding(.leading, 6)
+                    .padding(.leading, ShoutBubble.tail + 2)
                     .opacity(bubble ? 1 : 0)
                 }
             }
