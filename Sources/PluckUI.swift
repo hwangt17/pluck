@@ -403,7 +403,7 @@ struct HenPop: View {
     }
 
     /// How long the exit takes; the window goes when it's done.
-    static let exitDuration: TimeInterval = 0.2
+    static let exitDuration: TimeInterval = 0.15
 }
 
 /// The pop-up as its window shows it: the shouting hen for successes and progress, the card (with room

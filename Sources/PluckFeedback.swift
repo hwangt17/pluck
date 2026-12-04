@@ -95,8 +95,9 @@ struct HUDCard: Equatable {
     /// What the hen shouts in a compact pop-up.
     var shout: String { stays ? "Hmm…" : "Pluck!" }
 
-    /// The hen alone: 1.4 s (its pop settles in about 0.7 s). A card: 1.5 s. 4 s when there's a button to reach.
-    var duration: TimeInterval { button != nil ? 4 : compact ? 1.4 : 1.5 }
+    /// The hen alone: 0.9 s (its pop settles in about 0.7 s), then a 0.15 s hop away. A card: 1.5 s.
+    /// 4 s when there's a button to reach.
+    var duration: TimeInterval { button != nil ? 4 : compact ? 0.9 : 1.5 }
 
     static func card(for report: PluckReport) -> HUDCard {
         switch report {

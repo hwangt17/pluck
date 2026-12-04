@@ -17,7 +17,7 @@ import AppKit
     static func cards() {
         let exact = HUDCard.card(for: .text(lines: 4, exact: true, codeLike: false, app: "Safari"))
         precondition(exact.eyebrow == "Plucked · ✓ exact" && exact.number == "4 lines" && exact.sub == "From Safari")
-        precondition(exact.icon == .head(.happy) && exact.button == nil && exact.isSuccess && exact.duration == 1.4)
+        precondition(exact.icon == .head(.happy) && exact.button == nil && exact.isSuccess && exact.duration == 0.9)
         precondition(exact.compact && exact.mood == .happy, "a success is just the hen")
 
         // Exact text is trusted even when it looks like code.
