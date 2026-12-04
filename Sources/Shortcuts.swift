@@ -172,8 +172,9 @@ struct ShortcutClashChecker {
     }
 
     /// macOS's screenshot shortcuts (symbolic hot keys 28–31: ⇧⌘3, ⌃⇧⌘3, ⇧⌘4, ⌃⇧⌘4), under System
-    /// Settings → Keyboard → Keyboard Shortcuts → Screenshots. While one is on, macOS takes the keys
-    /// before any app: RegisterEventHotKey still returns noErr, but Pluck's handler isn't called.
+    /// Settings → Keyboard → Keyboard Shortcuts → Screenshots. While one is on, macOS most likely
+    /// takes the keys before any app (screenshot apps tell people to turn these off); not yet checked
+    /// by pressing the keys, so it could also be that both fire. Either way Pluck says so.
     static let screenshotCombos: Set<KeyCombo> = [
         KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey), KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey | controlKey),
         KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey), KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey | controlKey)
