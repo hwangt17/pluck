@@ -282,11 +282,12 @@ func todayCount(_ entries: [ClipEntry], now: Date, calendar: Calendar = .current
 
 // MARK: - Sounds
 
-/// A capture sound: one of macOS's own (Pop, Tink, Bottle, Morse, Purr, in /System/Library/Sounds
-/// since long before macOS 14), one of its camera sounds (Camera, Shutter: the files its own
-/// screenshots play, read from where macOS keeps them, never copied into Pluck), or a sound file
-/// shipped in the bundle's Resources/Sounds, which is offered only when it's there. `rawValue` is
-/// what UserDefaults keeps.
+/// A capture sound: a recording shipped in the bundle's Resources/Sounds (Bawk, Bawk Bawk, Cluck
+/// Cluck, Feather, Wing Flap: CC0 recordings from Freesound, see Resources/Sounds/CREDITS.md),
+/// offered only when its file is there; one of macOS's own (Pop, Tink, Bottle, Morse, Purr, in
+/// /System/Library/Sounds since long before macOS 14); or one of its camera sounds (Camera, Shutter:
+/// the files its own screenshots play, read from where macOS keeps them, never copied into Pluck).
+/// `rawValue` is what UserDefaults keeps.
 struct PluckSound: Hashable, Identifiable {
     let rawValue: String
     /// The file it plays (a camera sound or one shipped with Pluck); nil for a macOS sound played by name.
@@ -314,8 +315,17 @@ struct PluckSound: Hashable, Identifiable {
     static let camera = cameraSounds[0]
     static let bundledTypes: Set<String> = ["caf", "aiff", "aif", "wav", "m4a"]
 
+    /// The copy sound unless chosen: the shipped Bawk, or Pop in a build without it.
+    static let bawkName = "bawk"
+    /// Shipped recordings are mastered louder than macOS's sounds (about −23 LUFS against Pop's −29),
+    /// so they play at this volume to sit roughly level with Pop.
+    static let shippedVolume: Float = 0.6
+
     var id: String { rawValue }
-    var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
+    /// The name in the menus: each hyphen-separated word capitalized (bawk-bawk is Bawk Bawk).
+    var title: String {
+        rawValue.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
 
     /// Sound files in `folder` (Resources/Sounds), by name, skipping any that share a macOS sound's
     /// name or an old one's (`renamed`: a stored Grab reads as Shutter, so a Grab file couldn't be kept).
@@ -328,14 +338,26 @@ struct PluckSound: Hashable, Identifiable {
             .sorted { $0.rawValue < $1.rawValue }
     }
 
+    /// Where the bundle keeps the sounds shipped with Pluck.
+    static let shippedFolder = Bundle.main.resourceURL?.appendingPathComponent("Sounds", isDirectory: true)
     /// Sounds shipped with Pluck (none unless Resources/Sounds has some).
-    static let shipped: [PluckSound] = bundled(in: Bundle.main.resourceURL?.appendingPathComponent("Sounds", isDirectory: true))
+    static let shipped: [PluckSound] = bundled(in: shippedFolder)
 
-    /// What the text sound's menu offers: macOS's sounds, its camera sounds, then any shipped with Pluck.
-    static let available: [PluckSound] = builtIn + cameraSounds + shipped
+    /// What the copy sound's menu offers: the shipped recordings, then macOS's sounds, then its camera sounds.
+    static func copyMenu(shipped: [PluckSound]) -> [PluckSound] { shipped + builtIn + cameraSounds }
+    /// What the image capture sound's menu offers: the shipped recordings, then the camera sounds, then macOS's.
+    static func imageMenu(shipped: [PluckSound]) -> [PluckSound] { shipped + cameraSounds + builtIn }
+    /// The copy sound unless chosen: Bawk when it's shipped, else Pop.
+    static func defaultCopySound(in offered: [PluckSound]) -> PluckSound {
+        offered.first { $0.rawValue == bawkName } ?? .pop
+    }
 
-    /// What the image capture sound's menu offers: the same sounds, camera sounds first.
-    static let forImages: [PluckSound] = cameraSounds + builtIn + shipped
+    static let available: [PluckSound] = copyMenu(shipped: shipped)
+    static let forImages: [PluckSound] = imageMenu(shipped: shipped)
+    /// The copy sound unless chosen (Bawk in a built app).
+    static let copyDefault: PluckSound = defaultCopySound(in: available)
+    /// Whether this is a recording shipped with Pluck (played at `shippedVolume`), not one of macOS's.
+    var isShipped: Bool { url != nil && !Self.cameraFiles.contains { $0.name == rawValue } }
 
     /// The offered sound stored as `rawValue` (an old name reads as its new one: Grab as Shutter);
     /// nil for one no longer offered.
@@ -358,6 +380,7 @@ struct PluckSound: Hashable, Identifiable {
     func makeSound() -> NSSound? {
         if let url {
             guard FileManager.default.fileExists(atPath: url.path), let sound = NSSound(contentsOf: url, byReference: true) else { return NSSound(named: "Pop") }
+            if isShipped { sound.volume = Self.shippedVolume }
             return sound
         }
         return NSSound(named: title) ?? NSSound(named: "Pop")
@@ -443,10 +466,10 @@ final class GeneralSettings {
         set { defaults.set(newValue.rawValue, forKey: Key.menuBarIcon) }
     }
 
-    /// Which sound a successful capture plays (when `playSound` is on). Pop unless chosen; a sound no
-    /// longer offered (such as the synthesized ones an earlier build had) reads as Pop.
+    /// Which sound a successful copy plays (when `playSound` is on). Bawk unless chosen (a stored
+    /// choice, Pop included, is kept); a sound no longer offered reads as Bawk.
     var sound: PluckSound {
-        get { defaults.string(forKey: Key.sound).flatMap { PluckSound(rawValue: $0) } ?? .pop }
+        get { defaults.string(forKey: Key.sound).flatMap { PluckSound(rawValue: $0) } ?? .copyDefault }
         set { defaults.set(newValue.rawValue, forKey: Key.sound) }
     }
 

@@ -23,7 +23,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var exactTextSwitches = true
     @Published var keepAccuracyLog = false
     @Published var menuBarIcon: MenuBarIcon = .face
-    @Published var sound: PluckSound = .pop
+    @Published var sound: PluckSound = .copyDefault
     @Published var imageSound: PluckSound = .camera
 
     // Shortcuts

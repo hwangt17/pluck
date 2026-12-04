@@ -146,3 +146,5 @@ Each file in `Tests/` is compiled with the app's sources and run as its own prog
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Sounds: CC0 recordings from Freesound, see [Resources/Sounds/CREDITS.md](Resources/Sounds/CREDITS.md).

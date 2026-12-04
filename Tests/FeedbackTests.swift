@@ -208,13 +208,17 @@ import AppKit
         let reread = GeneralSettings(defaults: defaults)
         precondition(!reread.showPluckedPopup && !reread.playSound)
 
-        // The sound: Pop unless chosen, kept under "sound", anything not offered reads as Pop.
-        precondition(reread.sound == .pop, "Pop by default")
+        // The sound: the default unless chosen (Bawk where it's shipped, Pop in this test binary,
+        // which ships none), kept under "sound", anything not offered reads as the default.
+        precondition(defaults.string(forKey: "sound") == nil && reread.sound == .copyDefault, "the default when never chosen")
+        precondition(PluckSound.shipped.isEmpty && PluckSound.copyDefault == .pop, "a build without sounds falls back to Pop")
         reread.sound = PluckSound(rawValue: "tink")!
         precondition(GeneralSettings(defaults: defaults).sound.rawValue == "tink" && defaults.string(forKey: "sound") == "tink")
-        for gone in ["cluck", "pluck", "feather", "peck", "moo"] {
+        reread.sound = .pop
+        precondition(defaults.string(forKey: "sound") == "pop" && GeneralSettings(defaults: defaults).sound == .pop, "a stored Pop is kept")
+        for gone in ["cluck", "pluck", "peck", "moo", ""] {
             defaults.set(gone, forKey: "sound")
-            precondition(GeneralSettings(defaults: defaults).sound == .pop, "\(gone) is no longer offered: Pop")
+            precondition(GeneralSettings(defaults: defaults).sound == .copyDefault, "\(gone) is not offered: the default")
         }
         precondition(PluckSound.builtIn.map(\.title) == ["Pop", "Tink", "Bottle", "Morse", "Purr"])
         for sound in PluckSound.builtIn {
@@ -231,7 +235,36 @@ import AppKit
         precondition(found.map(\.rawValue) == ["hen"] && found[0].url?.lastPathComponent == "Hen.caf", "\(found.map(\.rawValue))")
         let offered = PluckSound.builtIn + found
         precondition(PluckSound(rawValue: "hen", from: offered)?.url != nil && PluckSound(rawValue: "hen") == nil, "listed only where shipped")
+        shippedSounds()
         imageSound()
+    }
+
+    /// The five recordings in Resources/Sounds (test.sh runs from the repo root): found, named,
+    /// listed first in both menus, Bawk the copy default, played quieter than macOS's own sounds.
+    static func shippedSounds() {
+        let shipped = PluckSound.bundled(in: URL(fileURLWithPath: "Resources/Sounds", isDirectory: true))
+        precondition(shipped.map(\.rawValue) == ["bawk", "bawk-bawk", "cluck-cluck", "feather", "wing-flap"], "\(shipped.map(\.rawValue))")
+        precondition(shipped.map(\.title) == ["Bawk", "Bawk Bawk", "Cluck Cluck", "Feather", "Wing Flap"], "\(shipped.map(\.title))")
+        precondition(shipped.allSatisfy { $0.url?.pathExtension == "caf" && $0.isShipped }, "CREDITS.md isn't a sound")
+        precondition(!PluckSound.pop.isShipped && !PluckSound.camera.isShipped, "macOS's own sounds aren't")
+
+        let copyMenu = PluckSound.copyMenu(shipped: shipped)
+        let imageMenu = PluckSound.imageMenu(shipped: shipped)
+        precondition(copyMenu.map(\.rawValue) == shipped.map(\.rawValue) + ["pop", "tink", "bottle", "morse", "purr", "camera", "shutter"])
+        precondition(imageMenu.map(\.rawValue) == shipped.map(\.rawValue) + ["camera", "shutter", "pop", "tink", "bottle", "morse", "purr"])
+        let bawk = PluckSound.defaultCopySound(in: copyMenu)
+        precondition(bawk.rawValue == "bawk" && bawk.title == "Bawk" && bawk.url?.lastPathComponent == "bawk.caf", "the copy default is Bawk")
+        precondition(PluckSound.defaultCopySound(in: PluckSound.builtIn) == .pop, "Pop without Bawk")
+        precondition(PluckSound(rawValue: "wing-flap", from: imageMenu)?.title == "Wing Flap", "images offer the recordings too")
+        precondition(PluckSound(rawValue: "peck", from: copyMenu) == nil, "the rejected peck isn't shipped")
+
+        // Each file loads, and plays at the shipped volume; Pop stays at full volume.
+        for sound in shipped {
+            guard let loaded = sound.makeSound() else { preconditionFailure("\(sound.title) loads") }
+            precondition(loaded.name != "Pop" && abs(loaded.volume - PluckSound.shippedVolume) < 0.001, "\(sound.title) plays at \(loaded.volume)")
+            precondition(loaded.duration > 0.3 && loaded.duration < 1, "\(sound.title) is short: \(loaded.duration) s")
+        }
+        precondition(PluckSound.pop.makeSound().map { $0.volume == 1 } ?? false, "Pop at full volume")
     }
 
     /// Image captures' own sound: Camera unless chosen, kept under "imageSound", apart from the text sound.
@@ -240,13 +273,13 @@ import AppKit
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let general = GeneralSettings(defaults: defaults)
-        precondition(general.sound == .pop && general.imageSound == .camera, "text Pop, images Camera by default")
+        precondition(general.sound == .copyDefault && general.imageSound == .camera, "copies the copy default, images Camera by default")
         precondition(PluckSound.camera.rawValue == "camera" && PluckSound.camera != PluckSound.pop)
 
         general.imageSound = PluckSound(rawValue: "shutter")!
         let reread = GeneralSettings(defaults: defaults)
         precondition(reread.imageSound.rawValue == "shutter" && defaults.string(forKey: "imageSound") == "shutter", "kept")
-        precondition(reread.sound == .pop && defaults.string(forKey: "sound") == nil, "the text sound is its own")
+        precondition(reread.sound == .copyDefault && defaults.string(forKey: "sound") == nil, "the text sound is its own")
         reread.imageSound = .pop
         reread.sound = PluckSound(rawValue: "shutter")!
         precondition(GeneralSettings(defaults: defaults).imageSound == .pop && GeneralSettings(defaults: defaults).sound.rawValue == "shutter",
@@ -267,9 +300,10 @@ import AppKit
         precondition(PluckSound.cameraSounds.map { $0.url?.lastPathComponent } == ["Screen Capture.aif", "Shutter.aif"])
         precondition(!(PluckSound.available + PluckSound.forImages).contains { $0.rawValue == "grab" }, "no Grab in either menu")
         precondition(PluckSound.cameraSounds.allSatisfy { $0.url?.deletingLastPathComponent().path == PluckSound.systemSoundsFolder.path })
-        // The pickers: images list the camera sounds first, then macOS's; text lists macOS's first.
-        precondition(PluckSound.forImages.prefix(7).map(\.rawValue) == ["camera", "shutter", "pop", "tink", "bottle", "morse", "purr"])
-        precondition(PluckSound.available.prefix(7).map(\.rawValue) == ["pop", "tink", "bottle", "morse", "purr", "camera", "shutter"])
+        // The pickers with nothing shipped (this test binary): images list the camera sounds first, then
+        // macOS's; copies list macOS's first. Shipped recordings go ahead of both (shippedSounds).
+        precondition(PluckSound.forImages.map(\.rawValue) == ["camera", "shutter", "pop", "tink", "bottle", "morse", "purr"])
+        precondition(PluckSound.available.map(\.rawValue) == ["pop", "tink", "bottle", "morse", "purr", "camera", "shutter"])
         // A missing file plays Pop.
         let empty = FileManager.default.temporaryDirectory.appendingPathComponent("PluckNoSounds-\(UUID().uuidString)", isDirectory: true)
         let missing = PluckSound.cameras(in: empty)
