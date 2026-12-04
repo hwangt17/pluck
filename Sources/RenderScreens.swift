@@ -34,16 +34,36 @@ enum ScreenRenderer {
         return keys
     }
 
-    static func samplePanel(paused: Bool = false, access: Bool = true, empty: Bool = false) -> PanelModel {
+    static func samplePanel(paused: Bool = false, access: Bool = true, empty: Bool = false, count: Int = RecentCard.limit) -> PanelModel {
         let now = Date()
-        let text = "The quarterly report shows revenue grew 18% while costs stayed flat across all three regions.\nNorth: 21%\nSouth: 16%\nWest: 17%"
-        let entry = ClipEntry(date: now.addingTimeInterval(-20), kind: .text, preview: text, key: "sample", byteCount: text.utf8.count,
-                              types: [["public.utf8-plain-text"]], inlineItems: nil,
-                              source: ClipSource(bundleID: "com.apple.Safari", name: "Safari"),
-                              capture: CaptureInfo(mode: .text, exact: true, lines: 4))
-        let last = LastCard.make(entry: entry, now: now)
-        return PanelModel(historyPaused: paused, screenAccess: access, last: empty ? nil : last,
+        let recent = recentCards(Array(sampleRecent(now: now).prefix(count)), now: now)
+        return PanelModel(historyPaused: paused, screenAccess: access, recent: empty ? [] : recent,
                           historyCount: empty ? 0 : 214, todayCount: empty ? 0 : 38, keys: sampleKeys())
+    }
+
+    /// The panel's recent copies, newest first: prose, a terminal command, a table, an image and a note.
+    static func sampleRecent(now: Date = Date()) -> [ClipEntry] {
+        func entry(_ preview: String, ago: TimeInterval, kind: ClipKind = .text, types: [String] = ["public.utf8-plain-text"],
+                   app: (String, String), capture: CaptureInfo?, id: String) -> ClipEntry {
+            ClipEntry(id: UUID(uuidString: id)!, date: now.addingTimeInterval(-ago), kind: kind, preview: preview, key: id,
+                      byteCount: preview.utf8.count, types: [types], inlineItems: nil,
+                      source: ClipSource(bundleID: app.0, name: app.1), capture: capture)
+        }
+        let text = "The quarterly report shows revenue grew 18% while costs stayed flat across all three regions.\nNorth: 21%\nSouth: 16%\nWest: 17%"
+        return [
+            entry(text, ago: 20, app: ("com.apple.Safari", "Safari"), capture: CaptureInfo(mode: .text, exact: true, lines: 4),
+                  id: "00000000-0000-0000-0000-000000000001"),
+            entry("cd ~/projects/site\nnpm install --save-dev prettier\nnpm run build -- --watch", ago: 4 * 60,
+                  app: ("com.apple.Terminal", "Terminal"), capture: CaptureInfo(mode: .terminal, exact: true, monospaced: true, lines: 3),
+                  id: "00000000-0000-0000-0000-000000000002"),
+            entry("Region\tQ3 revenue\tGrowth\nNorth\t4.2M\t21%\nSouth\t3.1M\t16%\nWest\t2.7M\t17%\nEast\t1.9M\t12%", ago: 14 * 60,
+                  types: ["public.utf8-plain-text", tabularType.rawValue], app: ("com.apple.iWork.Numbers", "Numbers"),
+                  capture: CaptureInfo(mode: .table, exact: false, rows: 5, columns: 3), id: "00000000-0000-0000-0000-000000000003"),
+            entry("Image", ago: 3600, kind: .image, types: ["public.png"], app: ("com.apple.Safari", "Safari"),
+                  capture: CaptureInfo(mode: .image, exact: nil, width: 1280, height: 720), id: "00000000-0000-0000-0000-000000000004"),
+            entry("Meeting moved to Thursday 3pm, same room.", ago: 2 * 3600, app: ("com.apple.Notes", "Notes"), capture: nil,
+                  id: "00000000-0000-0000-0000-000000000005")
+        ]
     }
 
     static let sampleReports: [(String, PluckReport)] = [
@@ -69,13 +89,20 @@ enum ScreenRenderer {
 
     @MainActor private static func renderScreens(_ scheme: ColorScheme, to dir: URL) {
         let suffix = scheme == .dark ? "dark" : "light"
-        let panels: [(String, PanelModel)] = [
-            ("normal", samplePanel()), ("empty", samplePanel(empty: true)),
-            ("paused", samplePanel(paused: true)), ("paused-no-access", samplePanel(paused: true, access: false)),
-            ("no-access", samplePanel(access: false))
+        // The last number is the recent card's page: the newest copy, then the code, table and image pages.
+        let panels: [(String, PanelModel, Int)] = [
+            ("normal", samplePanel(), 0), ("empty", samplePanel(empty: true), 0),
+            ("paused", samplePanel(paused: true), 0), ("paused-no-access", samplePanel(paused: true, access: false), 0),
+            ("no-access", samplePanel(access: false), 0),
+            ("recent-code", samplePanel(), 1), ("recent-table", samplePanel(), 2), ("recent-image", samplePanel(), 3),
+            ("recent-two", samplePanel(count: 2), 1), ("recent-one", samplePanel(count: 1), 0)
         ]
-        for (name, model) in panels {
-            let view = PanelView(model: model)
+        for (name, model, page) in panels {
+            let thumbnails = PanelThumbnails()
+            if let image = model.recent.first(where: \.isImage) { thumbnails.set(sampleThumbnail(), for: image.id) }
+            let pager = PanelPager(page: model.recent.indices.contains(page) ? model.recent[page].id : nil)
+            let view = PanelView(model: model, pager: pager, thumbnails: thumbnails)
+                .environment(\.pluckStill, true)
                 .compositingGroup()
                 .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.28), radius: 30, y: 18)
                 .padding(40)

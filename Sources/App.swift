@@ -147,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.setString(text, forType: .string)
             self?.copyToClipboard(item)
         }
-        menuPanel.onReturn = { [weak self] in self?.pasteLast() }
+        menuPanel.onReturn = { [weak self] id in self?.pastePanelEntry(id) }
         menuPanel.onSettings = { [weak self] in self?.openSettings() }
     }
 
@@ -276,6 +276,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panelTarget = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
         refreshScreenAccess()
         if !historyPaused { store.captureNow() }
+        // Thumbnails for the recent card's image pages, read and scaled off the main thread.
+        menuPanel.thumbnails.prepare(Array(store.entries.prefix(RecentCard.limit))) { [weak self] entry, done in
+            guard let self else { done(nil); return }
+            self.store.loadItems(for: entry, done: done)
+        }
         menuPanel.toggle(model: panelModel(), actions: panelActions(), under: statusItem.button)
     }
 
@@ -283,15 +288,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = Date()
         let keys = hotKeyCenter.registeredCombos.mapValues(\.display)
         return PanelModel(historyPaused: historyPaused, screenAccess: CGPreflightScreenCaptureAccess(),
-                          last: store.entries.first.map { LastCard.make(entry: $0, now: now) },
+                          recent: recentCards(store.entries, now: now),
                           historyCount: store.entries.count, todayCount: todayCount(store.entries, now: now), keys: keys)
     }
 
     private func panelActions() -> PanelActions {
         PanelActions(
-            paste: { [weak self] in self?.pasteLast() },
-            copyAgain: { [weak self] in
-                guard let self, let entry = self.store.entries.first else { return }
+            paste: { [weak self] id in self?.pastePanelEntry(id) },
+            copyAgain: { [weak self] id in
+                // The same restore History uses, then the Copied again pop-up.
+                guard let self, let entry = self.store.entries.first(where: { $0.id == id }) else { NSSound.beep(); return }
                 self.menuPanel.close()
                 guard self.restore(entry) else { return }
                 self.capturePointer = nil
@@ -326,9 +332,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             })
     }
 
-    /// The panel's Paste (and ↩): the newest history entry, into the app that was in front.
-    private func pasteLast() {
-        guard let entry = store.entries.first else { NSSound.beep(); return }
+    /// The panel's Paste (and ↩): the recent copy showing (the newest when none is), into the app
+    /// that was in front.
+    private func pastePanelEntry(_ id: UUID?) {
+        let entry = id.map { id in store.entries.first { $0.id == id } } ?? store.entries.first
+        guard let entry else { NSSound.beep(); return }
         menuPanel.close()
         guard restore(entry) else { return }
         paste(into: panelTarget)

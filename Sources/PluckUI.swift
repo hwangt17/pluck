@@ -439,8 +439,8 @@ struct HUDWindowContent: View {
 struct PanelModel: Equatable {
     var historyPaused: Bool
     var screenAccess: Bool
-    /// The newest history entry, or nil when history is empty.
-    var last: LastCard?
+    /// The newest history entries (at most `RecentCard.limit`), newest first; empty when history is.
+    var recent: [RecentCard]
     var historyCount: Int
     var todayCount: Int
     /// Display strings ("⌥C") for actions that have a shortcut.
@@ -448,8 +448,9 @@ struct PanelModel: Equatable {
 }
 
 struct PanelActions {
-    var paste: () -> Void = {}
-    var copyAgain: () -> Void = {}
+    /// Paste (and ↩) and Copy again act on the page showing, by entry id.
+    var paste: (UUID) -> Void = { _ in }
+    var copyAgain: (UUID) -> Void = { _ in }
     var capture: (ShortcutAction) -> Void = { _ in }
     var openHistory: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -459,10 +460,18 @@ struct PanelActions {
 
 struct PanelView: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.pluckStill) private var still
     var model: PanelModel
     var actions = PanelActions()
+    @ObservedObject var pager = PanelPager()
+    @ObservedObject var thumbnails = PanelThumbnails()
 
     static let width: CGFloat = 340
+    /// The recent card's page width: the panel less its padding.
+    private static let pageWidth: CGFloat = width - 32
+    /// The preview slot's height, the same for text, code, a table and an image, so every page (and
+    /// the panel, which measures itself once) is the same height.
+    private static let slotHeight: CGFloat = 64
     private static let tiles: [(caps: String, title: String, action: ShortcutAction, art: TileArt)] = [
         ("Text", "Copy text", .copyText, .text), ("Table", "Table", .captureTable, .table),
         ("Terminal", "Terminal", .copyTerminal, .terminal), ("Image", "Area", .captureImageArea, .image),
@@ -481,7 +490,7 @@ struct PanelView: View {
             }
             if model.screenAccess && !model.historyPaused {
                 Group {
-                    if let last = model.last { lastCard(last, p) } else { emptyCard(p) }
+                    if model.recent.isEmpty { emptyCard(p) } else { recentCarousel(p) }
                 }
                 .padding(.top, 12)
             }
@@ -517,38 +526,196 @@ struct PanelView: View {
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(fill ?? p.card))
     }
 
-    private func lastCard(_ last: LastCard, _ p: PluckPalette) -> some View {
-        card(p) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(last.eyebrow).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.eyebrow).lineLimit(1)
-                        Text(last.detail).font(.system(size: 12.5)).foregroundStyle(p.muted).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    switch last.badge {
-                    case .exact?: Pill(text: "✓ Exact", foreground: p.ok, background: p.okSoft)
-                    case .pixels?: Pill(text: "From pixels", foreground: p.warn, background: p.warnSoft)
-                    case nil: EmptyView()
+    // MARK: Recent copies
+
+    /// The newest copies as pages of one card: swipe or scroll sideways, ‹ › or ← →. Every page has
+    /// the same height (a hidden copy of the first sets it), so turning one never resizes the panel.
+    private func recentCarousel(_ p: PluckPalette) -> some View {
+        let ids = model.recent.map(\.id)
+        return VStack(spacing: 0) {
+            recentPage(model.recent[0], p)
+                .hidden()
+                .accessibilityHidden(true)
+                .overlay {
+                    if still, let shown = model.recent.first(where: { $0.id == pager.current(in: ids) }) {
+                        // ImageRenderer draws scroll views blank: renders show the page on its own.
+                        recentPage(shown, p)
+                    } else {
+                        recentScroller(p)
                     }
                 }
-                Text(last.preview)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(p.ink)
-                    .lineSpacing(2.5)
-                    .lineLimit(3)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 9)
+            if ids.count > 1 {
+                pageControl(ids, p).padding(.top, 8)
+            }
+        }
+    }
+
+    private func recentScroller(_ p: PluckPalette) -> some View {
+        let ids = model.recent.map(\.id)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(model.recent) { recentPage($0, p).frame(width: Self.pageWidth) }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: $pager.page)
+        .scrollDisabled(ids.count < 2)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func recentPage(_ item: RecentCard, _ p: PluckPalette) -> some View {
+        card(p) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.eyebrow).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.eyebrow).lineLimit(1)
+                            Text(item.detail).font(.system(size: 12.5)).foregroundStyle(p.muted).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        switch item.badge {
+                        case .exact?: Pill(text: "✓ Exact", foreground: p.ok, background: p.okSoft)
+                        case .pixels?: Pill(text: "From pixels", foreground: p.warn, background: p.warnSoft)
+                        case nil: EmptyView()
+                        }
+                    }
+                    recentSlot(item, p)
+                        .frame(maxWidth: .infinity, minHeight: Self.slotHeight, maxHeight: Self.slotHeight, alignment: .topLeading)
+                        .padding(.top, 9)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { if item.canPaste { actions.copyAgain(item.id) } }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(item.canPaste ? "Copies it again" : "")
                 HStack(spacing: 8) {
-                    Button(action: actions.paste) { PluckButtonLabel(title: "Paste", key: "↩") }
-                        .buttonStyle(.plain).disabled(!last.canPaste).opacity(last.canPaste ? 1 : 0.42)
-                    Button(action: actions.copyAgain) { PluckButtonLabel(title: "Copy again", ghost: true) }
-                        .buttonStyle(.plain).disabled(!last.canPaste).opacity(last.canPaste ? 1 : 0.42)
+                    Button { actions.paste(item.id) } label: { PluckButtonLabel(title: "Paste", key: "↩") }
+                        .buttonStyle(.plain).disabled(!item.canPaste).opacity(item.canPaste ? 1 : 0.42)
+                    Button { actions.copyAgain(item.id) } label: { PluckButtonLabel(title: "Copy again", ghost: true) }
+                        .buttonStyle(.plain).disabled(!item.canPaste).opacity(item.canPaste ? 1 : 0.42)
                 }
                 .padding(.top, 12)
             }
         }
+    }
+
+    @ViewBuilder private func recentSlot(_ item: RecentCard, _ p: PluckPalette) -> some View {
+        switch item.body {
+        case .text(let text):
+            Text(text)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(p.ink)
+                .lineSpacing(2.5)
+                .lineLimit(3)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+        case .code(let lines):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line.isEmpty ? " " : line)
+                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        case .table(let title, let size):
+            HStack(spacing: 14) {
+                miniGrid(p)
+                artCaption(title, size, p)
+            }
+        case .image(let title, let size):
+            HStack(spacing: 14) {
+                thumbnail(thumbnails.images[item.id], p)
+                artCaption(title, size, p)
+            }
+        }
+    }
+
+    private func artCaption(_ title: String, _ size: String, _ p: PluckPalette) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink).lineLimit(2).truncationMode(.tail)
+            Text(size).font(.system(size: 12.5)).foregroundStyle(p.muted).lineLimit(1)
+        }
+        .frame(maxHeight: .infinity, alignment: .leading)
+    }
+
+    /// History's 3 × 3 table hint, at the slot's height.
+    private func miniGrid(_ p: PluckPalette) -> some View {
+        VStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { r in
+                HStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 3, style: .continuous).fill(r == 0 ? p.soft : p.chip).frame(width: 30, height: 12)
+                    }
+                }
+            }
+        }
+        .frame(width: 104, height: Self.slotHeight)
+        .accessibilityHidden(true)
+    }
+
+    /// History's image thumbnail, or its photo placeholder while it loads.
+    private func thumbnail(_ image: NSImage?, _ p: PluckPalette) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(p.chip)
+            if let image {
+                Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+                    .frame(width: 104, height: Self.slotHeight)
+                    .clipped()
+            } else {
+                Image(systemName: "photo").font(.system(size: 18)).foregroundStyle(p.faint)
+            }
+        }
+        .frame(width: 104, height: Self.slotHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    /// ‹ dots › on the left, Show all (the History window) on the right, in the footer's type.
+    private func pageControl(_ ids: [UUID], _ p: PluckPalette) -> some View {
+        let index = pager.index(in: ids) ?? 0
+        return HStack(spacing: 0) {
+            HStack(spacing: 8) {
+                chevron("‹", label: "Newer copy", enabled: index > 0, p) { turn(-1, ids) }
+                HStack(spacing: 6) {
+                    ForEach(Array(ids.enumerated()), id: \.element) { i, id in
+                        Button { withAnimation(.snappy(duration: 0.25)) { pager.page = id } } label: {
+                            Circle().fill(i == index ? p.muted : p.faint.opacity(0.45)).frame(width: 6, height: 6)
+                                .padding(2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Copy \(i + 1) of \(ids.count)")
+                    }
+                }
+                chevron("›", label: "Older copy", enabled: index < ids.count - 1, p) { turn(1, ids) }
+            }
+            Spacer()
+            Button(action: actions.openHistory) {
+                HStack(spacing: 4) { Text("Show all"); Text("›").font(.system(size: 15)) }
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 13))
+            .foregroundStyle(p.muted)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func chevron(_ glyph: String, label: String, enabled: Bool, _ p: PluckPalette, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(glyph).font(.system(size: 17, weight: .medium)).foregroundStyle(enabled ? p.muted : p.faint.opacity(0.5))
+                .frame(width: 14, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+    }
+
+    private func turn(_ offset: Int, _ ids: [UUID]) {
+        withAnimation(.snappy(duration: 0.25)) { _ = pager.move(by: offset, in: ids) }
     }
 
     private func emptyCard(_ p: PluckPalette) -> some View {
