@@ -339,7 +339,7 @@ INK = {
     ],
     "url": [
         ("msg", [
-            ("p", "The pull request is ready for review at https://github.com/hwangt17/pluck/pull/128/files#diff-6f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80 and the tests pass locally."),
+            ("p", "The pull request is ready for review at https://github.com/example1/pluck/pull/128/files#diff-6f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80 and the tests pass locally."),
             ("p", "I left the old behaviour behind a setting so you can compare the two."),
         ]),
     ],
