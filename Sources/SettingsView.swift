@@ -123,8 +123,11 @@ struct SettingsView: View {
     /// The tab's title and content, under the tab bar.
     private func page(_ p: PluckPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.tab.title).font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
-                .padding(.top, 6)
+            // About leads with the hen and Pluck's name instead.
+            if model.tab != .about {
+                Text(model.tab.title).font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
+                    .padding(.top, 6)
+            }
             switch model.tab {
             case .general: general(p)
             case .shortcuts: shortcuts(p)
@@ -386,58 +389,118 @@ struct SettingsView: View {
 
     // MARK: About
 
+    /// A native About page: Plucky large in the middle, what Pluck is in two sentences, three things
+    /// it's good at, then the small print. The keys live in Shortcuts; only ⌥C (or whatever it is now)
+    /// is mentioned, because that's how you start.
     private func about(_ p: PluckPalette) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                HenHead(mood: .happy, width: 64)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Pluck \(model.version)").font(.system(size: 22, weight: .heavy)).tracking(-0.88).foregroundStyle(p.ink)
-                    Text("Copies the text you can’t select. Made on a Mac, for a Mac.").font(.system(size: 12.5)).foregroundStyle(p.muted)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(16)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(p.card))
-            .padding(.top, 18)
-            Footnote(text: "Pluck copies the text you can see, from any app, image or terminal, and keeps a history of what you copied.")
-            GroupTitle(text: "How to use")
-            CardList {
-                ForEach(Self.howTo, id: \.action) { row in
-                    SettingRow(title: row.title, subtitle: row.detail) {
-                        KeyCap(text: model.keys[row.action] ?? "Set in Shortcuts", dimmed: model.keys[row.action] == nil)
+            IdleHen(width: 150)
+                .padding(.top, 6)
+            Text("Pluck").font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
+                .padding(.top, 8)
+            Text("Version \(model.version)").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.muted)
+                .padding(.top, 1)
+            Text(aboutLede)
+                .font(.system(size: 14.5)).foregroundStyle(p.ink.opacity(0.86))
+                .lineSpacing(3)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 440)
+                .padding(.top, 18)
+            VStack(alignment: .leading, spacing: 13) {
+                ForEach(Self.goodAt, id: \.lead) { point in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Image(systemName: point.symbol)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.accent)
+                            .frame(width: 20)
+                        (Text(point.lead).fontWeight(.semibold).foregroundColor(p.ink) + Text("  " + point.detail).foregroundColor(p.muted))
+                            .font(.system(size: 13.5))
+                            .lineLimit(1)
                     }
                 }
             }
-            Footnote(text: "Press Esc to cancel a capture.")
-            HStack(spacing: 6) {
-                Text(model.copyright + ". Everything Pluck reads stays on this Mac.")
-                // A plain button, not Link: --render-screens' ImageRenderer can't draw Link.
-                Button { NSWorkspace.shared.open(Self.repository) } label: {
-                    Text("GitHub").fontWeight(.semibold).foregroundStyle(p.eyebrow)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(.isLink)
-                .accessibilityHint(Self.repository.absoluteString)
-                Spacer(minLength: 0)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(p.card))
+            .padding(.top, 24)
+            HStack(spacing: 8) {
+                Text(model.copyright)
+                Text("·").foregroundStyle(p.faint)
+                aboutLink("GitHub", url: Self.repository)
+                Text("·").foregroundStyle(p.faint)
+                aboutLink("Sound credits", url: Self.soundCredits)
             }
             .font(.system(size: 12.5))
             .foregroundStyle(p.muted)
-            .padding(.horizontal, 4)
-            .padding(.top, 18)
+            .padding(.top, 20)
         }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// What Pluck is and how to start, with the copy key as it's set now.
+    private var aboutLede: String {
+        let start = model.keys[.copyText].map { "Press \($0) and drag over it." } ?? "Give it a key in Shortcuts, then drag over it."
+        return "Pluck copies the text you can see, from any app, image or terminal. \(start) "
+            + "It reads the pixels, or takes the app’s own text when that matches what’s on screen."
+    }
+
+    // A plain button, not Link: --render-screens' ImageRenderer can't draw Link.
+    private func aboutLink(_ title: String, url: URL) -> some View {
+        Button { NSWorkspace.shared.open(url) } label: {
+            Text(title).fontWeight(.semibold).foregroundStyle(PluckPalette.of(scheme).eyebrow)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityHint(url.absoluteString)
     }
 
     static let repository = URL(string: "https://github.com/hwangt17/pluck")!
+    /// Where the bundled Freesound recordings are credited (Resources/Sounds/CREDITS.md).
+    static let soundCredits = URL(string: "https://github.com/hwangt17/pluck/blob/main/Resources/Sounds/CREDITS.md")!
 
-    /// About's short list: what each key does, in a few words.
-    static let howTo: [(action: ShortcutAction, title: String, detail: String)] = [
-        (.copyText, "Copy text", "Drag over anything"),
-        (.captureTable, "Table", "Rows and cells paste into Numbers and Notes"),
-        (.copyTerminal, "Terminal", "Exact terminal text"),
-        (.captureImageArea, "Area as image", "Space switches to a window"),
-        (.captureFullScreen, "Full screen", "The screen under the pointer"),
-        (.openHistory, "History", "Everything you copied")
+    /// About's three lines: what Pluck is good at, one line each.
+    static let goodAt: [(symbol: String, lead: String, detail: String)] = [
+        ("text.viewfinder", "Text you can’t select.", "Screenshots, video frames, PDFs, locked apps."),
+        ("terminal", "Clean terminal copies.", "⌘C unwraps lines, even from Claude Code."),
+        ("lock", "Stays on this Mac.", "Your history is kept here. Nothing goes online.")
     ]
+}
+
+/// Plucky in full on the About page: she breathes (a slow 2 % rise from her feet) and blinks every
+/// few seconds; clicked, she smiles. Still under Reduce Motion and in `--render-screens`. Her own
+/// state, never the model's, so the window isn't re-measured as she moves.
+struct IdleHen: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pluckStill) private var still
+    var width: CGFloat
+    @State private var mood: HenMood = .normal
+    @State private var breathing = false
+
+    var body: some View {
+        let moving = !reduceMotion && !still
+        HenCharacter(mood: mood, width: width)
+            .scaleEffect(x: 1, y: breathing ? 1.02 : 1, anchor: .bottom)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard moving else { return }
+                mood = .happy
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { if mood == .happy { mood = .normal } }
+            }
+            .task(id: moving) {
+                guard moving else { breathing = false; mood = .normal; return }
+                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { breathing = true }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: UInt64.random(in: 2_600_000_000...5_200_000_000))
+                    guard !Task.isCancelled, mood == .normal else { continue }
+                    mood = .sleep
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                    if mood == .sleep { mood = .normal }
+                }
+            }
+            .accessibilityHidden(true)
+    }
 }
 
 /// Menu bar icon: the three hens as small menu bar swatches (drawn by the menu bar's own code), each
