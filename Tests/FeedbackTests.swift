@@ -248,21 +248,28 @@ import AppKit
         precondition(reread.imageSound.rawValue == "shutter" && defaults.string(forKey: "imageSound") == "shutter", "kept")
         precondition(reread.sound == .pop && defaults.string(forKey: "sound") == nil, "the text sound is its own")
         reread.imageSound = .pop
-        reread.sound = PluckSound(rawValue: "grab")!
-        precondition(GeneralSettings(defaults: defaults).imageSound == .pop && GeneralSettings(defaults: defaults).sound.rawValue == "grab",
+        reread.sound = PluckSound(rawValue: "shutter")!
+        precondition(GeneralSettings(defaults: defaults).imageSound == .pop && GeneralSettings(defaults: defaults).sound.rawValue == "shutter",
                      "each picker offers the other's sounds")
+        // Grab was the same file as Shutter: a stored Grab reads as Shutter, for either sound.
+        defaults.set("grab", forKey: "sound")
+        defaults.set("grab", forKey: "imageSound")
+        let old = GeneralSettings(defaults: defaults)
+        precondition(old.sound == PluckSound(rawValue: "shutter")! && old.imageSound.rawValue == "shutter", "grab reads as shutter")
+        precondition(PluckSound(rawValue: "grab", from: PluckSound.forImages)?.url?.lastPathComponent == "Shutter.aif")
         for gone in ["moo", "cluck", ""] {
             defaults.set(gone, forKey: "imageSound")
             precondition(GeneralSettings(defaults: defaults).imageSound == .camera, "\(gone) is not offered: Camera")
         }
 
-        // Camera, Shutter and Grab are macOS's own files, read in place.
-        precondition(PluckSound.cameraSounds.map(\.title) == ["Camera", "Shutter", "Grab"])
-        precondition(PluckSound.cameraSounds.map { $0.url?.lastPathComponent } == ["Screen Capture.aif", "Shutter.aif", "Grab.aif"])
+        // Camera and Shutter are macOS's own files, read in place; Grab (a second copy of Shutter) isn't offered.
+        precondition(PluckSound.cameraSounds.map(\.title) == ["Camera", "Shutter"])
+        precondition(PluckSound.cameraSounds.map { $0.url?.lastPathComponent } == ["Screen Capture.aif", "Shutter.aif"])
+        precondition(!(PluckSound.available + PluckSound.forImages).contains { $0.rawValue == "grab" }, "no Grab in either menu")
         precondition(PluckSound.cameraSounds.allSatisfy { $0.url?.deletingLastPathComponent().path == PluckSound.systemSoundsFolder.path })
         // The pickers: images list the camera sounds first, then macOS's; text lists macOS's first.
-        precondition(PluckSound.forImages.prefix(8).map(\.rawValue) == ["camera", "shutter", "grab", "pop", "tink", "bottle", "morse", "purr"])
-        precondition(PluckSound.available.prefix(8).map(\.rawValue) == ["pop", "tink", "bottle", "morse", "purr", "camera", "shutter", "grab"])
+        precondition(PluckSound.forImages.prefix(7).map(\.rawValue) == ["camera", "shutter", "pop", "tink", "bottle", "morse", "purr"])
+        precondition(PluckSound.available.prefix(7).map(\.rawValue) == ["pop", "tink", "bottle", "morse", "purr", "camera", "shutter"])
         // A missing file plays Pop.
         let empty = FileManager.default.temporaryDirectory.appendingPathComponent("PluckNoSounds-\(UUID().uuidString)", isDirectory: true)
         let missing = PluckSound.cameras(in: empty)
@@ -272,6 +279,9 @@ import AppKit
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         FileManager.default.createFile(atPath: folder.appendingPathComponent("Camera.caf").path, contents: Data())
-        precondition(PluckSound.bundled(in: folder).isEmpty, "camera is taken")
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("Grab.caf").path, contents: Data())
+        precondition(PluckSound.bundled(in: folder).isEmpty, "camera is taken, and grab (it reads as Shutter)")
+        FileManager.default.createFile(atPath: folder.appendingPathComponent("Click.wav").path, contents: Data())
+        precondition(PluckSound.bundled(in: folder).map(\.rawValue) == ["click"], "other shipped files still list")
     }
 }

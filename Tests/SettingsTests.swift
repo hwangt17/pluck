@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import SwiftUI
 
 // Settings and welcome-window decisions: the shortcut recorder, permission status and advice,
 // asking macOS only once, and which onboarding step Continue / Back / Skip lead to. Uses a
@@ -18,23 +19,54 @@ import Carbon
         print("Settings tests passed")
     }
 
-    /// Every tab draws, and General (with the accuracy log on, so its Show button shows) fits in 830 pt
-    /// with the window's title strip, as the window controller sizes it.
+    /// Every tab draws, and on a 900 pt screen (875 pt below the menu bar) each opens no taller than
+    /// the window controller's cap; a taller tab (General with the accuracy log on) scrolls inside the
+    /// window instead of overflowing it, and SwiftUI never resizes the window (Pluck sizes it).
     static func settingsFits() {
         MainActor.assumeIsolated {
             _ = NSApplication.shared
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600),
-                                  styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
-            let strip = max(0, window.frame.height - window.contentLayoutRect.height)
+            let probe = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600),
+                                 styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: true)
+            let strip = max(0, probe.frame.height - probe.contentLayoutRect.height)
+            let visible: CGFloat = 875
+            precondition(SettingsWindowController.cappedHeight(500, visibleHeight: visible) == 500, "a short tab keeps its height")
+            precondition(SettingsWindowController.cappedHeight(1200, visibleHeight: visible) == visible - 40, "a tall one stops 40 pt short")
+            precondition(SettingsWindowController.cappedHeight(1200, visibleHeight: nil) == 1200)
+            var scrolled = false
             for tab in SettingsTab.allCases {
-                let size = measuredSize(SettingsView(model: ScreenRenderer.settingsModel(tab)))
+                let model = ScreenRenderer.settingsModel(tab)
+                let size = measuredSize(SettingsView(model: model))
                 precondition(size.width > 0 && size.height > 0, "\(tab) draws")
-                if tab == .general {
-                    print("General: \(Int(size.height + strip)) pt tall (title strip \(Int(strip)))")
-                    precondition(size.height + strip <= 830, "General fits 830 pt: \(size.height + strip)")
+                let tall = size.height + strip
+                let height = SettingsWindowController.cappedHeight(tall, visibleHeight: visible)
+                precondition(height <= visible - 40, "\(tab) fits the screen: \(height)")
+                // As the window controller builds it: Pluck's size, not SwiftUI's.
+                let controller = NSHostingController(rootView: SettingsView(model: model, scrolls: true))
+                controller.sizingOptions = []
+                let window = NSWindow(contentViewController: controller)
+                window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+                window.isReleasedWhenClosed = false
+                window.setContentSize(NSSize(width: SettingsView.width, height: height))
+                window.contentView?.layoutSubtreeIfNeeded()
+                let content = window.contentRect(forFrameRect: window.frame).size
+                precondition(abs(content.height - height) < 0.5 && abs(content.width - SettingsView.width) < 0.5,
+                             "\(tab): SwiftUI left the window's size alone: \(content)")
+                if tall > height {
+                    let scroll = scrollViews(in: window.contentView).first { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
+                    precondition(scroll != nil, "\(tab) is \(Int(tall)) pt on a \(Int(height)) pt window: it scrolls")
+                    scrolled = true
                 }
+                if tab == .general { print("General: \(Int(tall)) pt tall (title strip \(Int(strip))), window \(Int(height)) pt on a 900 pt screen") }
+                window.close()
             }
+            precondition(scrolled, "General with the accuracy log on is taller than a 900 pt screen, so the check above ran")
         }
+    }
+
+    static func scrollViews(in view: NSView?) -> [NSScrollView] {
+        guard let view else { return [] }
+        let own = (view as? NSScrollView).map { [$0] } ?? []
+        return own + view.subviews.flatMap { scrollViews(in: $0) }
     }
 
     static let noSystem = ShortcutClashChecker(systemShortcuts: { [] })

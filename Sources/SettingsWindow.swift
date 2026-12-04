@@ -99,9 +99,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // The content runs under the transparent title bar (full-size content view), which keeps
         // that strip as a safe area; a detached measurement has none, so add it back.
         size.height += max(0, window.frame.height - window.contentLayoutRect.height)
-        // On a small screen the window stops short of the screen's height and the tab scrolls.
         let visible = (window.screen ?? NSScreen.main)?.visibleFrame
-        if let visible { size.height = min(size.height, visible.height - 40) }
+        size.height = Self.cappedHeight(size.height, visibleHeight: visible?.height)
         let content = window.contentRect(forFrameRect: window.frame)
         guard abs(content.width - size.width) > 0.5 || abs(content.height - size.height) > 0.5 else { return }
         var frame = window.frameRect(forContentRect: NSRect(origin: content.origin, size: size))
@@ -112,6 +111,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             frame.origin.y = min(frame.origin.y, visible.maxY - frame.height)
         }
         window.setFrame(frame, display: true, animate: animate && window.isVisible)
+    }
+
+    /// The window's content height for a tab `height` tall (title strip included): on a screen too
+    /// small for it, 40 pt short of the screen's visible height, and the tab scrolls (General with the
+    /// accuracy log on is taller than a 900 pt screen).
+    static func cappedHeight(_ height: CGFloat, visibleHeight: CGFloat?) -> CGFloat {
+        guard let visibleHeight else { return height }
+        return min(height, visibleHeight - 40)
     }
 
     func windowDidResignKey(_ notification: Notification) { stopRecording() }

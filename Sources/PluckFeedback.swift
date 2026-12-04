@@ -283,7 +283,7 @@ func todayCount(_ entries: [ClipEntry], now: Date, calendar: Calendar = .current
 // MARK: - Sounds
 
 /// A capture sound: one of macOS's own (Pop, Tink, Bottle, Morse, Purr, in /System/Library/Sounds
-/// since long before macOS 14), one of its camera sounds (Camera, Shutter, Grab: the files its own
+/// since long before macOS 14), one of its camera sounds (Camera, Shutter: the files its own
 /// screenshots play, read from where macOS keeps them, never copied into Pluck), or a sound file
 /// shipped in the bundle's Resources/Sounds, which is offered only when it's there. `rawValue` is
 /// what UserDefaults keeps.
@@ -299,9 +299,12 @@ struct PluckSound: Hashable, Identifiable {
     static let systemSoundsFolder = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system",
                                         isDirectory: true)
     /// The camera sounds' names and files: Camera is the sound of macOS's own screenshots.
-    static let cameraFiles: [(name: String, file: String)] = [("camera", "Screen Capture.aif"), ("shutter", "Shutter.aif"), ("grab", "Grab.aif")]
+    /// (macOS's Grab.aif is the same file as Shutter.aif, so it isn't offered twice.)
+    static let cameraFiles: [(name: String, file: String)] = [("camera", "Screen Capture.aif"), ("shutter", "Shutter.aif")]
+    /// Names an earlier build offered, and the sound each now reads as.
+    static let renamed: [String: String] = ["grab": "shutter"]
 
-    /// Camera, Shutter and Grab, read from `folder`. Offered even when a file is missing: it plays Pop then.
+    /// Camera and Shutter, read from `folder`. Offered even when a file is missing: it plays Pop then.
     static func cameras(in folder: URL = systemSoundsFolder) -> [PluckSound] {
         cameraFiles.map { PluckSound(rawValue: $0.name, url: folder.appendingPathComponent($0.file)) }
     }
@@ -314,10 +317,11 @@ struct PluckSound: Hashable, Identifiable {
     var id: String { rawValue }
     var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
 
-    /// Sound files in `folder` (Resources/Sounds), by name, skipping any that share a macOS sound's name.
+    /// Sound files in `folder` (Resources/Sounds), by name, skipping any that share a macOS sound's
+    /// name or an old one's (`renamed`: a stored Grab reads as Shutter, so a Grab file couldn't be kept).
     static func bundled(in folder: URL?) -> [PluckSound] {
         guard let folder, let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { return [] }
-        let taken = Set(builtIn.map(\.rawValue) + cameraFiles.map(\.name))
+        let taken = Set(builtIn.map(\.rawValue) + cameraFiles.map(\.name) + renamed.keys)
         return files.filter { bundledTypes.contains($0.pathExtension.lowercased()) }
             .map { PluckSound(rawValue: $0.deletingPathExtension().lastPathComponent.lowercased(), url: $0) }
             .filter { !taken.contains($0.rawValue) }
@@ -333,9 +337,11 @@ struct PluckSound: Hashable, Identifiable {
     /// What the image capture sound's menu offers: the same sounds, camera sounds first.
     static let forImages: [PluckSound] = cameraSounds + builtIn + shipped
 
-    /// The offered sound stored as `rawValue`; nil for one no longer offered.
+    /// The offered sound stored as `rawValue` (an old name reads as its new one: Grab as Shutter);
+    /// nil for one no longer offered.
     init?(rawValue: String, from offered: [PluckSound] = PluckSound.available) {
-        guard let match = offered.first(where: { $0.rawValue == rawValue }) else { return nil }
+        let name = Self.renamed[rawValue] ?? rawValue
+        guard let match = offered.first(where: { $0.rawValue == name }) else { return nil }
         self = match
     }
 

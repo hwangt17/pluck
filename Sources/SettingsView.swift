@@ -177,24 +177,23 @@ struct SettingsView: View {
                 SettingRow(title: "Show the “Plucked” pop-up", subtitle: "By the pointer after each copy; problems always show") {
                     PluckToggle(isOn: model.showPopup, action: model.onShowPopup)
                 }
-                // The switch covers both sounds: text copies' (beside it) and image captures' (the
-                // compact line under it, its menu lined up with the first). Choosing one plays it.
-                VStack(alignment: .leading, spacing: 6) {
-                    SettingRow(title: "Play a sound", subtitle: nil) {
-                        ChipMenu(options: PluckSound.available.map { (title: $0.title, value: $0) }, selected: model.sound, onSelect: model.onSound)
-                            .disabled(!model.playSound)
-                            .opacity(model.playSound ? 1 : 0.45)
-                            .accessibilityLabel("Text copy sound: \(model.sound.title)")
-                        PluckToggle(isOn: model.playSound, action: model.onPlaySound)
-                    }
-                    SettingRow(title: "Image capture sound", subtitle: nil) {
-                        ChipMenu(options: PluckSound.forImages.map { (title: $0.title, value: $0) }, selected: model.imageSound, onSelect: model.onImageSound)
-                            .accessibilityLabel("Image capture sound: \(model.imageSound.title)")
-                            .padding(.trailing, 40 + 12) // the switch's width and the row's spacing
-                    }
-                    .disabled(!model.playSound)
-                    .opacity(model.playSound ? 1 : 0.45)
+                // The switch covers both sounds; each has its own row and menu, greyed out while the
+                // sound is off. Choosing one plays it.
+                SettingRow(title: "Play a sound", subtitle: nil) {
+                    PluckToggle(isOn: model.playSound, action: model.onPlaySound)
                 }
+                SettingRow(title: "Copy sound", subtitle: nil) {
+                    ChipMenu(options: PluckSound.available.map { (title: $0.title, value: $0) }, selected: model.sound, onSelect: model.onSound)
+                        .accessibilityLabel("Copy sound: \(model.sound.title)")
+                }
+                .disabled(!model.playSound)
+                .opacity(model.playSound ? 1 : 0.45)
+                SettingRow(title: "Image capture sound", subtitle: nil) {
+                    ChipMenu(options: PluckSound.forImages.map { (title: $0.title, value: $0) }, selected: model.imageSound, onSelect: model.onImageSound)
+                        .accessibilityLabel("Image capture sound: \(model.imageSound.title)")
+                }
+                .disabled(!model.playSound)
+                .opacity(model.playSound ? 1 : 0.45)
                 SettingRow(title: "Menu bar icon", subtitle: nil) {
                     MenuBarIconPicker(selected: model.menuBarIcon, onSelect: model.onMenuBarIcon)
                 }
@@ -212,8 +211,12 @@ struct SettingsView: View {
                     PluckToggle(isOn: model.exactTextSwitches, action: model.onExactTextSwitches)
                 }
                 SettingRow(title: "Keep an accuracy log (local only)", subtitle: "Each ⌥C’s capture and both readings") {
-                    if model.keepAccuracyLog { SmallButton(title: "Show", ghost: true, action: model.onShowAccuracyLog) }
                     PluckToggle(isOn: model.keepAccuracyLog, action: model.onKeepAccuracyLog)
+                }
+                if model.keepAccuracyLog {
+                    SettingRow(title: "Show accuracy log", subtitle: nil) {
+                        SmallButton(title: "Show", ghost: true, action: model.onShowAccuracyLog)
+                    }
                 }
             }
             Footnote(text: accuracyLogFootnote)
