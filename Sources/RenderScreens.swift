@@ -185,7 +185,7 @@ enum ScreenRenderer {
         model.showPopup = true
         model.playSound = true
         model.fixTerminalCopies = true
-        model.keepAccuracyLog = true // shows the Show accuracy log row
+        model.keepAccuracyLog = true // shows the accuracy log's Show button
         model.menuBarIcon = .face
         model.keys = sampleKeys().compactMapValues { $0 }
         model.saving = true

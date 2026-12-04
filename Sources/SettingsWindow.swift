@@ -66,7 +66,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let controller = NSHostingController(rootView: SettingsView(model: model))
+        let controller = NSHostingController(rootView: SettingsView(model: model, scrolls: true))
         // The window takes the size of the tab's content, but Pluck sets it (`fitToContent`), a
         // turn after the content changes: SwiftUI resizing the window from inside a layout pass
         // loops until AppKit aborts (NSWindow _postWindowNeedsUpdateConstraints).
@@ -99,10 +99,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         // The content runs under the transparent title bar (full-size content view), which keeps
         // that strip as a safe area; a detached measurement has none, so add it back.
         size.height += max(0, window.frame.height - window.contentLayoutRect.height)
+        // On a small screen the window stops short of the screen's height and the tab scrolls.
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+        if let visible { size.height = min(size.height, visible.height - 40) }
         let content = window.contentRect(forFrameRect: window.frame)
         guard abs(content.width - size.width) > 0.5 || abs(content.height - size.height) > 0.5 else { return }
         var frame = window.frameRect(forContentRect: NSRect(origin: content.origin, size: size))
         frame.origin.y = window.frame.maxY - frame.height
+        if let visible {
+            // Keep it on screen: up if the bottom went under the Dock, down if the top left the screen.
+            frame.origin.y = max(frame.origin.y, visible.minY)
+            frame.origin.y = min(frame.origin.y, visible.maxY - frame.height)
+        }
         window.setFrame(frame, display: true, animate: animate && window.isVisible)
     }
 

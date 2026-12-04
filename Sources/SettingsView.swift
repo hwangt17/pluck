@@ -85,6 +85,9 @@ final class SettingsViewModel: ObservableObject {
 struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var model: SettingsViewModel
+    /// The live window scrolls the tab when its height is capped to a small screen. Off when the
+    /// window measures its content (`fitToContent`) and in `--render-screens`.
+    var scrolls = false
 
     static let width: CGFloat = 600
 
@@ -92,22 +95,15 @@ struct SettingsView: View {
         let p = PluckPalette.of(scheme)
         VStack(spacing: 0) {
             tabs(p)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(model.tab.title).font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
-                    .padding(.top, 8)
-                switch model.tab {
-                case .general: general(p)
-                case .shortcuts: shortcuts(p)
-                case .history: history(p)
-                case .permissions: permissions(p)
-                case .about: about(p)
-                }
+            if scrolls {
+                ScrollView(.vertical) { page(p) }
+                    .scrollBounceBehavior(.basedOnSize)
+            } else {
+                page(p)
             }
-            .padding(.horizontal, 26)
-            .padding(.top, 6)
-            .padding(.bottom, 22)
         }
         .frame(width: Self.width)
+        .frame(maxHeight: scrolls ? .infinity : nil, alignment: .top)
         .background(p.canvas)
         .overlay {
             if model.confirmingClear {
@@ -118,6 +114,24 @@ struct SettingsView: View {
                 ConfirmOverlay(onCancel: { model.onShowSteps(nil) }) { StepsCard(permission: permission, model: model) }
             }
         }
+    }
+
+    /// The tab's title and content, under the tab bar.
+    private func page(_ p: PluckPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(model.tab.title).font(.system(size: 30, weight: .heavy)).tracking(-1.2).foregroundStyle(p.ink)
+                .padding(.top, 6)
+            switch model.tab {
+            case .general: general(p)
+            case .shortcuts: shortcuts(p)
+            case .history: history(p)
+            case .permissions: permissions(p)
+            case .about: about(p)
+            }
+        }
+        .padding(.horizontal, 26)
+        .padding(.top, 6)
+        .padding(.bottom, 16)
     }
 
     // MARK: Tabs
@@ -142,7 +156,7 @@ struct SettingsView: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(.top, 40)
+        .padding(.top, 36)
         .padding(.horizontal, 16)
         .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
@@ -158,22 +172,20 @@ struct SettingsView: View {
                     if model.loginNeedsApproval { SmallButton(title: "Open", ghost: true, action: model.onOpenLoginItems) }
                     PluckToggle(isOn: model.openAtLogin, action: model.onOpenAtLogin)
                 }
-                SettingRow(title: "Show the “Plucked” pop-up", subtitle: "By the pointer for 1.5 seconds after each copy") {
+                SettingRow(title: "Show the “Plucked” pop-up", subtitle: "By the pointer after each copy; problems always show") {
                     PluckToggle(isOn: model.showPopup, action: model.onShowPopup)
                 }
-                SettingRow(title: "Play a sound", subtitle: "When a copy is done") {
-                    PluckToggle(isOn: model.playSound, action: model.onPlaySound)
-                }
-                SettingRow(title: "Sound", subtitle: model.playSound ? "Choosing one plays it" : "Turn on “Play a sound” to choose") {
+                SettingRow(title: "Play a sound", subtitle: "When a copy is done; choosing one plays it") {
                     ChipMenu(options: PluckSound.available.map { (title: $0.title, value: $0) }, selected: model.sound, onSelect: model.onSound)
                         .disabled(!model.playSound)
                         .opacity(model.playSound ? 1 : 0.45)
+                        .accessibilityLabel("Sound: \(model.sound.title)")
+                    PluckToggle(isOn: model.playSound, action: model.onPlaySound)
                 }
                 SettingRow(title: "Menu bar icon", subtitle: nil) {
                     MenuBarIconPicker(selected: model.menuBarIcon, onSelect: model.onMenuBarIcon)
                 }
             }
-            Footnote(text: "Problems always show a pop-up, even with the “Plucked” pop-up off.")
             GroupTitle(text: "Copying")
             CardList {
                 SettingRow(title: "Fix copies from the terminal", subtitle: "Terminal, iTerm, Ghostty, Warp, kitty and more") {
@@ -187,12 +199,8 @@ struct SettingsView: View {
                     PluckToggle(isOn: model.exactTextSwitches, action: model.onExactTextSwitches)
                 }
                 SettingRow(title: "Keep an accuracy log (local only)", subtitle: "Each ⌥C’s capture and both readings") {
+                    if model.keepAccuracyLog { SmallButton(title: "Show", ghost: true, action: model.onShowAccuracyLog) }
                     PluckToggle(isOn: model.keepAccuracyLog, action: model.onKeepAccuracyLog)
-                }
-                if model.keepAccuracyLog {
-                    SettingRow(title: "Accuracy log", subtitle: "In Application Support → Pluck") {
-                        SmallButton(title: "Show accuracy log", ghost: true, action: model.onShowAccuracyLog)
-                    }
                 }
             }
             Footnote(text: accuracyLogFootnote)
@@ -422,15 +430,14 @@ struct MenuBarIconPicker: View {
             ForEach(MenuBarIcon.allCases) { icon in
                 let on = icon == selected
                 Button { onSelect(icon) } label: {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 2) {
                         GlyphView(frame: GlyphFrame(.idle), size: 18, color: p.ink, style: icon)
-                            .frame(width: 44, height: 26)
+                            .frame(width: 44, height: 24)
                             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(p.chip))
-                        Text(icon.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(on ? p.eyebrow : p.muted)
+                        Text(icon.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(on ? p.eyebrow : p.muted)
                     }
                     .padding(.horizontal, 5)
-                    .padding(.top, 5)
-                    .padding(.bottom, 4)
+                    .padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? p.soft : Color.clear))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(on ? p.accent : Color.clear, lineWidth: 1.5))
                     .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

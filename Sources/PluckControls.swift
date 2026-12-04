@@ -89,7 +89,7 @@ struct GroupTitle: View {
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(PluckPalette.of(scheme).muted)
             .padding(.horizontal, 4)
-            .padding(.top, 18)
+            .padding(.top, 14)
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -135,7 +135,7 @@ private struct DividedLayout: _VariadicView_MultiViewRoot {
         ForEach(children) { child in
             child
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if child.id != last {
                 Rectangle().fill(line).frame(height: 1)
