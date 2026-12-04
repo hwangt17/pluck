@@ -193,13 +193,17 @@ func windowUnder(_ capture: CGRect, windows: [[String: Any]], excluding pid: pid
     return nil
 }
 
-/// Every on-screen window the capture touches, at any layer, front to back (CGWindowList order),
-/// by owner, except `pid`'s own. The accuracy log checks them all against "Never save from": a
-/// password manager's floating panel isn't at layer 0.
+/// Every visible window the capture touches, front to back (CGWindowList order), by owner, except
+/// `pid`'s own. Floating panels and pop-ups count (a password manager's isn't at layer 0); the
+/// desktop and wallpaper (below layer 0), the Dock and the menu bar don't, or Finder and the Dock
+/// would be in every capture.
 func windowOwners(intersecting capture: CGRect, windows: [[String: Any]], excluding pid: pid_t) -> [pid_t] {
+    let skipped: Set<Int> = [Int(CGWindowLevelForKey(.dockWindow)), Int(CGWindowLevelForKey(.mainMenuWindow))]
     var owners: [pid_t] = []
     for window in windows {
         guard let owner = (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, owner != pid,
+              let layer = window[kCGWindowLayer as String] as? Int, layer >= 0, !skipped.contains(layer),
+              ((window[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
               let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }),
               bounds.intersects(capture), !owners.contains(owner) else { continue }
         owners.append(owner)

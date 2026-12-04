@@ -6,7 +6,10 @@ import AppKit
 
 @main enum AccuracyLogTests {
     static func main() {
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("AccuracyLogTests-" + UUID().uuidString, isDirectory: true)
+        // Resolved: /var is itself a link to /private/var, and a linked path is never deleted from.
+        // (realpath: resolvingSymlinksInPath strips /private again.)
+        let temp = URL(fileURLWithPath: realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) } ?? "/private/tmp")
+            .appendingPathComponent("AccuracyLogTests-" + UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temp) }
         precondition(AccuracyLog.defaultRoot.path.hasSuffix("Application Support/Pluck/AccuracyLog"))
         writing(temp.appendingPathComponent("write"))
@@ -161,6 +164,21 @@ import AppKit
         log.deleteAll()
         precondition(!FileManager.default.fileExists(atPath: root.path), "turning the log off leaves nothing")
         try? FileManager.default.removeItem(at: outside)
+
+        // A root reached through a linked folder: nothing is deleted, ever.
+        let real = root.deletingLastPathComponent().appendingPathComponent("real-" + UUID().uuidString, isDirectory: true)
+        let linked = root.deletingLastPathComponent().appendingPathComponent("linked-" + UUID().uuidString, isDirectory: true)
+        try! FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try! FileManager.default.createSymbolicLink(at: linked, withDestinationURL: real)
+        let throughLink = AccuracyLog(root: linked.appendingPathComponent("AccuracyLog"), now: { day(4) }, calendar: calendar)
+        try! throughLink.record(record(day(1), app: "a", ocr: "x", appText: nil), png: nil, maxDays: 1, maxMB: 1)
+        throughLink.deleteAll()
+        throughLink.remove(bundleIDs: ["a"])
+        precondition(files(real).count == 1, "kept: \(files(real))")
+        // A huge cap doesn't overflow; zero still means none.
+        throughLink.prune(maxDays: Int.max, maxMB: Int.max)
+        try? FileManager.default.removeItem(at: linked)
+        try? FileManager.default.removeItem(at: real)
     }
 
     static func settings() {

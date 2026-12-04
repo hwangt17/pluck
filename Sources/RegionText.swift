@@ -120,15 +120,17 @@ struct PixelJoin: Equatable {
     var glued: Bool
     var maxNewlines: Int
 
-    init(previous: (box: CGRect, text: String), next: (box: CGRect, text: String), blockRight: CGFloat) {
+    /// `blockRight`: where the other rows across the previous one end; nil when there are none
+    /// (then nothing is a wrap).
+    init(previous: (box: CGRect, text: String), next: (box: CGRect, text: String), blockRight: CGFloat?) {
         let height = max(1, min(previous.box.height, next.box.height))
         let char = height * 0.5
         let gap = next.box.minY - previous.box.maxY
         let below = next.box.minY > previous.box.midY
         let firstWord = next.text.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
         let firstWordWidth = next.box.width * CGFloat(firstWord.count) / CGFloat(max(1, next.text.count))
-        let room = blockRight - previous.box.maxX
-        soft = below && gap <= height * 0.8 && next.box.minX <= previous.box.minX + char && room <= firstWordWidth + char
+        let room = (blockRight ?? .greatestFiniteMagnitude) - previous.box.maxX
+        soft = blockRight != nil && below && gap <= height * 0.8 && next.box.minX <= previous.box.minX + char && room <= firstWordWidth + char
         let last = previous.text.last, first = next.text.first
         glued = soft && room <= char * 1.5 && last.map { !$0.isWhitespace && !".!?;:".contains($0) } == true
             && first.map { !$0.isWhitespace } == true
@@ -177,62 +179,38 @@ private func gateWords(_ text: String) -> [[Character]] {
     }
 }
 
-/// Characters a misreading changes the meaning of: digits, signs, currency and math symbols.
-func isProtectedCharacter(_ character: Character) -> Bool {
-    if character.isNumber || "+-±%‰#".contains(character) { return true }
-    return character.unicodeScalars.contains {
-        $0.properties.generalCategory == .currencySymbol || $0.properties.generalCategory == .mathSymbol
-    }
-}
-
 /// Vision's known look-alikes (l/1/I/|, O/0/o) count as the same character.
 private func sameGlyph(_ a: Character, _ b: Character) -> Bool {
     a == b || confusableCanonical(a) == confusableCanonical(b)
 }
 
-/// Letter edits between the app's word and OCR's, or nil when they can't be the same word:
-/// a word with a digit must match character for character (look-alikes aside), and no edit
-/// may add, drop or change a digit, sign or symbol.
+/// How many characters OCR read differently in the same word, or nil when it can't be the same
+/// word. Only Vision's look-alikes (l/1/I/|, O/0/o) and a letter's case may differ: no added or
+/// dropped characters (so no "un"/"in"/"non" prefix, no now/not), and digits, signs and symbols
+/// differ only as those look-alikes.
 func wordEdits(_ source: [Character], _ optical: [Character]) -> Int? {
-    if source.count == optical.count, zip(source, optical).allSatisfy(sameGlyph) { return 0 }
-    if source.contains(where: \.isNumber) { return nil }
-    let blocked = 1_000_000
-    var previous = [Int](repeating: 0, count: optical.count + 1)
-    for j in stride(from: 1, through: optical.count, by: 1) {
-        previous[j] = isProtectedCharacter(optical[j - 1]) ? blocked : previous[j - 1] + 1
-    }
-    for i in stride(from: 1, through: source.count, by: 1) {
-        var current = [Int](repeating: 0, count: optical.count + 1)
-        let sourceProtected = isProtectedCharacter(source[i - 1])
-        current[0] = sourceProtected ? blocked : previous[0] + 1
-        for j in stride(from: 1, through: optical.count, by: 1) {
-            let opticalProtected = isProtectedCharacter(optical[j - 1])
-            let substitute = sameGlyph(source[i - 1], optical[j - 1]) ? previous[j - 1]
-                : (sourceProtected || opticalProtected ? blocked : previous[j - 1] + 1)
-            let delete = sourceProtected ? blocked : previous[j] + 1
-            let insert = opticalProtected ? blocked : current[j - 1] + 1
-            current[j] = min(blocked, substitute, delete, insert)
+    guard source.count == optical.count else { return nil }
+    var edits = 0
+    for (a, b) in zip(source, optical) where a != b {
+        if confusableCanonical(a) == confusableCanonical(b) {
+            edits += 1
+        } else if a.isLetter, b.isLetter, a.lowercased() == b.lowercased() {
+            edits += 1
+        } else {
+            return nil
         }
-        previous = current
     }
-    let edits = previous[optical.count]
-    return edits < blocked && edits <= max(1, source.count / 3) ? edits : nil
+    return edits
 }
 
 /// The stricter gate this path adds on top of `agreesWithCapture`: one app line against the
 /// pixels' reading of the same row. The words must be the same words in the same order (an
 /// added or dropped word, such as "not" or hidden text, fails; so do two runs read as one
-/// word); within a word only misread letters pass, a few per line (the reason to prefer the
-/// app's text). Digits, signs and symbols must match (`wordEdits`).
+/// word); within a word only Vision's look-alikes and case may differ (`wordEdits`).
 func sourceLineAgrees(_ source: String, _ optical: String) -> Bool {
     let a = gateWords(source), o = gateWords(optical)
     guard !a.isEmpty, a.count == o.count, a.joined().count <= 2000, o.joined().count <= 2000 else { return false }
-    var edits = 0
-    for (word, read) in zip(a, o) {
-        guard let count = wordEdits(word, read) else { return false }
-        edits += count
-    }
-    return edits <= max(1, a.joined().count * 8 / 100)
+    return zip(a, o).allSatisfy { wordEdits($0, $1) != nil }
 }
 
 /// Reads the app's text for a selection, one OCR row at a time. `rows` are the OCR rows in the
@@ -278,8 +256,10 @@ func readRegionText(from source: RegionTextSource, selection: CGRect, rows: [(bo
             guard !budget.expired else { return RegionRead(verdict: .slow) }
             let before = groups[index - 1]
             let previousBox = before.boxes.last!, nextBox = group.boxes.first!
-            // The block's right edge: the furthest any row reaching across the previous row ends.
-            let blockRight = rows.map(\.box).filter { $0.minX < previousBox.maxX && $0.maxX > previousBox.minX }.map(\.maxX).max() ?? previousBox.maxX
+            // The block's right edge: the furthest any other row reaching across the previous row
+            // ends. With no other row to go by, no join is a wrap.
+            let blockRight = rows.map(\.box).filter { $0 != previousBox && $0.minX < previousBox.maxX && $0.maxX > previousBox.minX }
+                .map(\.maxX).max()
             let pixels = PixelJoin(previous: (previousBox, before.optical.last!), next: (nextBox, group.optical.first!), blockRight: blockRight)
             text += checkedJoin(sourceJoin(previous, group.line, gap: gap.map(visibleSourceText)), pixels)
         }

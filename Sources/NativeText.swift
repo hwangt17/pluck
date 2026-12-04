@@ -10,7 +10,9 @@ func nativeTextCapture(in rect: CGRect, lineRects: [CGRect], requireTightRow: Bo
     let deadline = ProcessInfo.processInfo.systemUptime + 2.0
     func hasTime() -> Bool { ProcessInfo.processInfo.systemUptime < deadline }
     let system = AXUIElementCreateSystemWide()
+    // The system-wide element's timeout is the process's global one: put it back when done.
     AXUIElementSetMessagingTimeout(system, 0.2)
+    defer { AXUIElementSetMessagingTimeout(system, 0) }
     func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         guard hasTime() else { return nil }
         var result: CFTypeRef?

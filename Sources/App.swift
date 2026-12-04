@@ -585,6 +585,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard FileManager.default.fileExists(atPath: url.path) else { return .cancelled }
             guard process.terminationStatus == 0 else { throw CaptureError.failed }
             let readStart = ProcessInfo.processInfo.systemUptime
+            // The windows on screen as the capture was taken, for the accuracy log's privacy check.
+            let windowsAtCapture = logging
+                ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] : nil
             stage(.reading(selection: captureRectangle(at: url)))
             if kind == .image || kind == .window || kind == .fullScreen {
                 let data = try Data(contentsOf: url)
@@ -615,18 +618,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    lines: lineCount(text))
             }
             var log: PendingLog?
-            // Logged only when the app under the selection is known, and with every app that has a
-            // window in it (any layer), so "Never save from" can be checked against all of them.
-            if logging, let rect = captureRectangle(at: url), let bundleID = appUnder(rect)?.bundleID,
-               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
-                let owners = windowOwners(intersecting: rect, windows: list, excluding: ProcessInfo.processInfo.processIdentifier)
-                let ids = owners.map { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+            // Logged only when the app under the selection and every app with a window in it (as the
+            // capture was taken) are known, so "Never save from" can be checked against all of them.
+            let me = ProcessInfo.processInfo.processIdentifier
+            if logging, let rect = captureRectangle(at: url), let list = windowsAtCapture,
+               let under = windowUnder(rect, windows: list, excluding: me),
+               let bundleID = NSRunningApplication(processIdentifier: under.pid)?.bundleIdentifier {
+                let ids = windowOwners(intersecting: rect, windows: list, excluding: me).map { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
                 var record = AccuracyRecord(date: Date(), bundleID: bundleID, trace: trace,
                                             totalSeconds: ProcessInfo.processInfo.systemUptime - readStart,
                                             pixelWidth: image.width, pixelHeight: image.height, selection: rect)
-                let apps = Array(Set(ids.compactMap { $0 } + [bundleID] + [front?.bundleIdentifier].compactMap { $0 })).sorted()
-                record.apps = apps
-                log = PendingLog(record: record, png: try? Data(contentsOf: url), apps: apps)
+                // A window whose app can't be named can't be shown safe.
+                if !ids.contains(nil) {
+                    let apps = Array(Set(ids.compactMap { $0 } + [bundleID] + [front?.bundleIdentifier].compactMap { $0 })).sorted()
+                    record.apps = apps
+                    log = PendingLog(record: record, png: try? Data(contentsOf: url), apps: apps)
+                }
             }
             return .copied(result.item, report: report, text: text, info: info, log: log)
         } catch let error as ExactCopyFailure {

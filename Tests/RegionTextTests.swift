@@ -81,6 +81,14 @@ final class FakeSource: RegionTextSource {
             let result = read(glued, [row("Short heading.", 0, width: 116), row("Next block of text runs on", 1)])
             precondition(result.text == "Short heading.\nNext block of text runs on", "glued \(gap.debugDescription): \(result)")
         }
+        // A two-row paragraph (the last row shorter) is a wrap; the block's edge comes from the other rows.
+        let twoRows = FakeSource([line("A first row of a paragraph", row: 0), line("ends here.", row: 1, width: 80)])
+        twoRows.gaps["A first row of a paragraph|ends here."] = " "
+        precondition(read(twoRows, [row("A first row of a paragraph", 0), row("ends here.", 1, width: 76)]).text
+                     == "A first row of a paragraph ends here.")
+        let blockless = PixelJoin(previous: (CGRect(x: 0, y: 0, width: 100, height: 14), "a row"), next: (CGRect(x: 0, y: 20, width: 100, height: 14), "next"),
+                                  blockRight: nil)
+        precondition(!blockless.soft && !blockless.glued, "no other row to go by: no wrap")
         // A full row that ends a sentence isn't a word wrapped mid-way.
         let sentence = FakeSource([line("This full row ends a sentence.", row: 0), line("Another one starts here", row: 1)])
         precondition(read(sentence, [row("This full row ends a sentence.", 0), row("Another one starts here", 1)]).text
@@ -135,7 +143,15 @@ final class FakeSource: RegionTextSource {
         precondition(sourceLineAgrees("Hello world", "Hello world"))
         precondition(sourceLineAgrees("ls -la ~/Documents", "1s -1a ~/Documents"), "look-alikes fold")
         precondition(sourceLineAgrees("It’s a “quoted” word—really", "It's a \"quoted\" word-really"), "quote and dash variants")
-        precondition(sourceLineAgrees("A sentence with one misread character in it", "A sentence with one mlsread charactor in it"))
+        precondition(sourceLineAgrees("Illegal value in the Log", "1llegal va1ue in the log"), "look-alikes and case")
+        precondition(!sourceLineAgrees("A sentence with one misread character in it", "A sentence with one mlsread charactor in it"),
+                     "other misreads: the pixels' reading stays")
+        // Short words must be the same word, and no edit adds or drops a prefix.
+        for (app, pixels) in [("It is now done", "It is not done"), ("Turn it on here", "Turn it in here"), ("This is safe", "This is unsafe"),
+                              ("This is unsafe", "This is safe"), ("a valid entry", "a invalid entry"), ("the blocking call", "the nonblocking call"),
+                              ("can go", "con go"), ("as is", "is is")] {
+            precondition(!sourceLineAgrees(app, pixels), "\(app) vs \(pixels)")
+        }
         precondition(sourceLineAgrees("Version v1.2 costs 10%", "Version vl.2 costs 1O%"), "look-alikes inside numbers")
         // Digits, signs and symbols must match: one free edit is not for them.
         for (app, pixels) in [("Growth was 5.2% this year", "Growth was -5.2% this year"), ("Growth was -5.2%", "Growth was 5.2%"),

@@ -117,10 +117,26 @@ final class AccuracyLog {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 
+    /// True when the root or any folder above it is a symbolic link: then nothing is deleted.
+    private var rootIsLinked: Bool {
+        var path = URL(fileURLWithPath: "/")
+        for component in root.pathComponents.dropFirst() where component != "." {
+            path.appendPathComponent(component)
+            if Self.isSymlink(path) { return true }
+        }
+        return false
+    }
+
+    /// True only when the folder could be listed and holds nothing (or just .DS_Store).
+    private static func isEmptyFolder(_ url: URL) -> Bool {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return false }
+        return names.allSatisfy { $0 == ".DS_Store" }
+    }
+
     /// Day folders Pluck made (yyyy-MM-dd), oldest first. Anything else in the folder, and any
-    /// symbolic link, is left alone.
+    /// symbolic link, is left alone; nothing at all when the root's path goes through a link.
     private func dayFolders() -> [(name: String, url: URL)] {
-        guard !Self.isSymlink(root) else { return [] }
+        guard !rootIsLinked else { return [] }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
         return names.filter { $0.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil }.sorted()
             .map { ($0, root.appendingPathComponent($0, isDirectory: true)) }
@@ -148,20 +164,20 @@ final class AccuracyLog {
     /// log fits in `maxMB`. Empty day folders go too.
     func prune(maxDays: Int, maxMB: Int) {
         let fm = FileManager.default
-        if maxDays > 0, let first = calendar.date(byAdding: .day, value: -(maxDays - 1), to: calendar.startOfDay(for: now())) {
+        if maxDays > 0, let first = calendar.date(byAdding: .day, value: -(min(maxDays, 3650) - 1), to: calendar.startOfDay(for: now())) {
             let oldest = formatter("yyyy-MM-dd").string(from: first)
             for day in dayFolders() where day.name < oldest { try? fm.removeItem(at: day.url) }
         }
         if maxMB > 0 {
             let all = entries()
             var total = all.reduce(0) { $0 + $1.bytes }
-            let limit = maxMB * 1_000_000
+            let limit = min(max(maxMB, 1), 10_000) * 1_000_000
             for entry in all where total > limit {
                 entry.files.forEach { try? fm.removeItem(at: $0) }
                 total -= entry.bytes
             }
         }
-        for day in dayFolders() where ((try? fm.contentsOfDirectory(atPath: day.url.path)) ?? []).allSatisfy({ $0 == ".DS_Store" }) {
+        for day in dayFolders() where Self.isEmptyFolder(day.url) {
             try? fm.removeItem(at: day.url)
         }
     }
@@ -171,7 +187,7 @@ final class AccuracyLog {
     func deleteAll() {
         let fm = FileManager.default
         for day in dayFolders() { try? fm.removeItem(at: day.url) }
-        if !Self.isSymlink(root), ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).allSatisfy({ $0 == ".DS_Store" }) {
+        if !rootIsLinked, Self.isEmptyFolder(root) {
             try? fm.removeItem(at: root)
         }
     }

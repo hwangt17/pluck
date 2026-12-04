@@ -10,7 +10,9 @@ func nativeTableTSV(in rect: CGRect, lineRects: [CGRect]) -> String? {
     let deadline = ProcessInfo.processInfo.systemUptime + 2
     func timeLeft() -> Bool { ProcessInfo.processInfo.systemUptime < deadline }
     let system = AXUIElementCreateSystemWide()
+    // The system-wide element's timeout is the process's global one: put it back when done.
     AXUIElementSetMessagingTimeout(system, 0.15)
+    defer { AXUIElementSetMessagingTimeout(system, 0) }
     func get(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         guard timeLeft() else { return nil }
         var result: CFTypeRef?

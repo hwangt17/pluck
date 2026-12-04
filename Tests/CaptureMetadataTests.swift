@@ -90,8 +90,13 @@ enum CaptureMetadataTests {
         }
         let stack = [window(42, CGRect(x: 0, y: 0, width: 50, height: 50)), window(5, CGRect(x: 100, y: 100, width: 80, height: 40), layer: 3),
                      window(6, CGRect(x: 0, y: 0, width: 400, height: 400), alpha: 0), window(7, CGRect(x: 0, y: 0, width: 800, height: 600)),
-                     window(7, CGRect(x: 10, y: 10, width: 20, height: 20)), window(8, CGRect(x: 900, y: 0, width: 50, height: 50))]
-        precondition(windowOwners(intersecting: CGRect(x: 20, y: 20, width: 200, height: 200), windows: stack, excluding: 42) == [5, 6, 7])
+                     window(7, CGRect(x: 10, y: 10, width: 20, height: 20)), window(8, CGRect(x: 900, y: 0, width: 50, height: 50)),
+                     window(9, CGRect(x: 0, y: 0, width: 2000, height: 30), layer: Int(CGWindowLevelForKey(.mainMenuWindow))),
+                     window(10, CGRect(x: 0, y: 500, width: 2000, height: 80), layer: Int(CGWindowLevelForKey(.dockWindow))),
+                     window(11, CGRect(x: 0, y: 0, width: 2000, height: 1200), layer: Int(CGWindowLevelForKey(.desktopWindow))),
+                     window(12, CGRect(x: 150, y: 150, width: 30, height: 30), layer: Int(CGWindowLevelForKey(.popUpMenuWindow)))]
+        let touched = windowOwners(intersecting: CGRect(x: 20, y: 20, width: 200, height: 600), windows: stack, excluding: 42)
+        precondition(touched == [5, 7, 12], "panels and pop-ups count; invisible, menu bar, Dock and desktop don't: \(touched)")
         precondition(topWindowOwner(at: CGPoint(x: 120, y: 120), windows: stack, excluding: 42) == 5, "the floating panel is on top")
         precondition(topWindowOwner(at: CGPoint(x: 300, y: 300), windows: stack, excluding: 42) == 7, "an invisible window doesn't count")
         precondition(topWindowOwner(at: CGPoint(x: 5000, y: 5000), windows: stack, excluding: 42) == nil)
