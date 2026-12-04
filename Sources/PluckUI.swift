@@ -34,10 +34,19 @@ struct PluckPalette {
 /// Hen artwork from the app bundle (Resources/Brand), cached.
 enum BrandArt {
     private static var cache: [String: NSImage] = [:]
+    /// Where to look when the bundle has no artwork (tests point it at Resources/Brand).
+    static var directory: URL?
+
+    static func url(_ name: String) -> URL? {
+        if let url = Bundle.main.url(forResource: name, withExtension: "png") { return url }
+        guard let directory else { return nil }
+        let url = directory.appendingPathComponent(name + ".png")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
 
     static func image(_ name: String) -> NSImage? {
         if let hit = cache[name] { return hit }
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png"), let image = NSImage(contentsOf: url) else { return nil }
+        guard let url = url(name), let image = NSImage(contentsOf: url) else { return nil }
         cache[name] = image
         return image
     }
@@ -198,11 +207,13 @@ struct TileArtView: View {
     }
 }
 
-/// The menu bar glyph drawn in colour at any size (the "Reading…" card's icon).
+/// The menu bar glyph drawn in colour at any size (the "Reading…" card's icon, Settings' and the
+/// welcome window's previews). Template styles take `color`; Colour keeps its own.
 struct GlyphView: View {
     var frame: GlyphFrame
     var size: CGFloat
     var color: Color
+    var style: MenuBarIcon = .face
 
     var body: some View {
         Canvas { ctx, canvas in
@@ -211,7 +222,7 @@ struct GlyphView: View {
                 // SwiftUI's context is y-down; PluckGlyph.draw expects y-up.
                 cg.translateBy(x: 0, y: canvas.height)
                 cg.scaleBy(x: canvas.width / PluckGlyph.size, y: -canvas.height / PluckGlyph.size)
-                PluckGlyph.draw(frame, in: cg, color: cgColor)
+                PluckGlyph.draw(frame, style: style, in: cg, color: cgColor)
             }
         }
         .frame(width: size, height: size)

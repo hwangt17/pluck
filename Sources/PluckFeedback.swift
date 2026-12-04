@@ -292,6 +292,7 @@ final class GeneralSettings {
         static let keepAccuracyLog = "keepAccuracyLog"
         static let accuracyLogDays = "accuracyLogDays"
         static let accuracyLogMB = "accuracyLogMB"
+        static let menuBarIcon = "menuBarIcon"
     }
 
     static let standard = GeneralSettings()
@@ -336,6 +337,12 @@ final class GeneralSettings {
     var accuracyLogMB: Int {
         get { defaults.integer(forKey: Key.accuracyLogMB) > 0 ? defaults.integer(forKey: Key.accuracyLogMB) : 200 }
         set { defaults.set(newValue, forKey: Key.accuracyLogMB) }
+    }
+
+    /// Which hen the menu bar shows. Face unless chosen; anything unknown reads as Face.
+    var menuBarIcon: MenuBarIcon {
+        get { defaults.string(forKey: Key.menuBarIcon).flatMap(MenuBarIcon.init(rawValue:)) ?? .face }
+        set { defaults.set(newValue.rawValue, forKey: Key.menuBarIcon) }
     }
 
     /// A soft pop with the hen on a successful capture. On unless turned off.
