@@ -95,6 +95,8 @@ final class AccuracyLog {
     /// Writes one capture (PNG and JSON, same name) into today's folder, then prunes.
     @discardableResult
     func record(_ record: AccuracyRecord, png: Data?, maxDays: Int, maxMB: Int) throws -> URL {
+        // Never write what can't be pruned or deleted again (see `rootIsLinked`).
+        guard !rootIsLinked else { throw CocoaError(.fileWriteNoPermission) }
         try ensureRoot()
         let day = root.appendingPathComponent(formatter("yyyy-MM-dd").string(from: record.date), isDirectory: true)
         try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

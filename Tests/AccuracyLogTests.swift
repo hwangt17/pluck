@@ -171,7 +171,12 @@ import AppKit
         try! FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         try! FileManager.default.createSymbolicLink(at: linked, withDestinationURL: real)
         let throughLink = AccuracyLog(root: linked.appendingPathComponent("AccuracyLog"), now: { day(4) }, calendar: calendar)
-        try! throughLink.record(record(day(1), app: "a", ocr: "x", appText: nil), png: nil, maxDays: 1, maxMB: 1)
+        precondition((try? throughLink.record(record(day(1), app: "a", ocr: "x", appText: nil), png: nil, maxDays: 1, maxMB: 1)) == nil,
+                     "nothing is written where it couldn't be deleted again")
+        precondition(files(real).isEmpty)
+        let planted = real.appendingPathComponent("AccuracyLog/2026-12-01", isDirectory: true)
+        try! FileManager.default.createDirectory(at: planted, withIntermediateDirectories: true)
+        try! Data("{}".utf8).write(to: planted.appendingPathComponent("old.json"))
         throughLink.deleteAll()
         throughLink.remove(bundleIDs: ["a"])
         precondition(files(real).count == 1, "kept: \(files(real))")
