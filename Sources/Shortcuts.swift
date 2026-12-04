@@ -45,8 +45,9 @@ struct KeyCombo: Hashable {
 }
 
 enum ShortcutAction: String, CaseIterable {
+    // New actions go at the end: `hotKeyID` is the position.
     case copyText, captureTable, copyTableMarkdown, copyTerminal, captureImageArea, captureWindow,
-         captureFullScreen, openHistory
+         captureFullScreen, openHistory, quickLook
 
     var title: String {
         switch self {
@@ -58,6 +59,7 @@ enum ShortcutAction: String, CaseIterable {
         case .captureWindow: return "Capture Window"
         case .captureFullScreen: return "Capture Full Screen"
         case .openHistory: return "Clipboard History"
+        case .quickLook: return "Quick Look Last Copy"
         }
     }
 
@@ -65,6 +67,8 @@ enum ShortcutAction: String, CaseIterable {
         switch self {
         case .copyText: return KeyCombo(keyCode: kVK_ANSI_C, modifiers: optionKey)
         case .openHistory: return KeyCombo(keyCode: kVK_ANSI_V, modifiers: controlKey | optionKey | cmdKey)
+        // History's ⌃⌥⌘ with C. ⌥⇧C would type Ç in text fields (the checker warns about it).
+        case .quickLook: return KeyCombo(keyCode: kVK_ANSI_C, modifiers: controlKey | optionKey | cmdKey)
         // The Mac's own screenshot keys. Window has none: on a Mac it's ⇧⌘4, then Space, and so in Pluck.
         case .captureImageArea: return KeyCombo(keyCode: kVK_ANSI_4, modifiers: cmdKey | shiftKey)
         case .captureFullScreen: return KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftKey)
@@ -98,7 +102,21 @@ final class ShortcutSettings {
     static func key(for action: ShortcutAction) -> String { "shortcut." + action.rawValue }
 
     func combo(for action: ShortcutAction) -> KeyCombo? {
-        guard let stored = defaults.dictionary(forKey: Self.key(for: action)) else { return action.defaultCombo }
+        guard let stored = defaults.dictionary(forKey: Self.key(for: action)) else {
+            // A default added in a newer build (⌃⌥⌘C) stays unset while the user has it on another action.
+            guard let combo = action.defaultCombo else { return nil }
+            let taken = ShortcutAction.allCases.contains { $0 != action && storedCombo(for: $0) == combo }
+            return taken ? nil : combo
+        }
+        return Self.combo(from: stored)
+    }
+
+    /// The combination the user chose for `action`, if they chose one (not a default, not removed).
+    private func storedCombo(for action: ShortcutAction) -> KeyCombo? {
+        defaults.dictionary(forKey: Self.key(for: action)).flatMap(Self.combo(from:))
+    }
+
+    private static func combo(from stored: [String: Any]) -> KeyCombo? {
         guard let key = (stored["keyCode"] as? NSNumber)?.intValue,
               let modifiers = (stored["modifiers"] as? NSNumber)?.intValue else { return nil }
         return KeyCombo(keyCode: key, modifiers: modifiers)
@@ -116,7 +134,7 @@ final class ShortcutSettings {
         NotificationCenter.default.post(name: .pluckShortcutsChanged, object: self)
     }
 
-    /// Every action's default shortcut (⌥C, ⌃⌥⌘V, ⇧⌘4 and ⇧⌘3).
+    /// Every action's default shortcut (⌥C, ⌃⌥⌘V, ⌃⌥⌘C, ⇧⌘4 and ⇧⌘3).
     static var defaultCombos: [ShortcutAction: KeyCombo] {
         var result = [ShortcutAction: KeyCombo]()
         for action in ShortcutAction.allCases { result[action] = action.defaultCombo }

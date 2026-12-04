@@ -20,7 +20,7 @@ Everything runs on your Mac. Pluck has no network code.
 - **Tables.** A table copies as real cells (it pastes into Numbers, Excel, Google Sheets or a rich-text editor), or as Markdown.
 - **Terminal exact copy.** Copies a terminal area as the terminal's own text when the terminal allows it.
 - **Image capture.** Capture an area, a window or the full screen to the clipboard as a PNG.
-- **Clipboard history (⌃⌥⌘V).** Every copy, from any app, is saved locally and can be searched by text, table, image, file or link, then pasted again.
+- **Clipboard history (⌃⌥⌘V).** Every copy, from any app, is saved locally and can be searched by text, table, image, file or link, then pasted again. The menu bar panel shows the last five copies as a carousel, and ⌃⌥⌘C shows them in full without leaving the app you're in.
 - **Terminal ⌘C fix.** When you copy with ⌘C in a terminal, Pluck joins the lines that the terminal or Claude Code wrapped, drops Claude Code's marks and margin, and turns box-drawn tables into Markdown. Code, lists and real line breaks stay. You can undo it from the pop-up, or with ⌥↩ in History.
 - **Accuracy log (optional, off by default).** Keeps each ⌥C capture next to both readings, so you can see how well Pluck reads your apps. It stays on your Mac.
 - **Plucky.** After a copy, Pluck's hen pops up by the pointer and shouts "Pluck!". When the copy has a follow-up action, such as Undo or Show text, it appears under the hen.
@@ -39,6 +39,7 @@ You can change or remove every shortcut in Settings → Shortcuts. Pluck warns y
 | Capture Image (drag an area; press Space to pick a window) | ⇧⌘4 |
 | Capture Full Screen (the display under the pointer) | ⇧⌘3 |
 | Clipboard History | ⌃⌥⌘V |
+| Quick Look Last Copy (the last five copies in full; ← → or the key again for older ones, ↩ copies again) | ⌃⌥⌘C |
 | Capture Table | not set |
 | Copy Table as Markdown | not set |
 | Copy Terminal Area Exactly | not set |

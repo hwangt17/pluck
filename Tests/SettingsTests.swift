@@ -76,7 +76,8 @@ import SwiftUI
     static func recorder() {
         precondition(defaults[.copyText]?.display == "⌥C" && defaults[.openHistory]?.display == "⌃⌥⌘V", "real defaults")
         precondition(defaults[.captureImageArea]?.display == "⇧⌘4" && defaults[.captureFullScreen]?.display == "⇧⌘3", "the Mac's screenshot keys")
-        precondition(defaults.count == 4, "every other action starts unset")
+        precondition(defaults[.quickLook]?.display == "⌃⌥⌘C", "Quick Look")
+        precondition(defaults.count == 5, "every other action starts unset")
 
         func decide(_ key: Int, _ mods: Int, _ action: ShortcutAction = .captureTable) -> RecorderOutcome {
             RecorderOutcome.decide(keyCode: key, modifiers: mods, for: action, current: defaults, checker: noSystem)

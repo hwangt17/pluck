@@ -52,10 +52,11 @@ private let shiftCmd3 = KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftK
             check(settings.combo(for: .captureImageArea) == shiftCmd4 && shiftCmd4.display == "⇧⌘4", "area is ⇧⌘4")
             check(settings.combo(for: .captureFullScreen) == shiftCmd3 && shiftCmd3.display == "⇧⌘3", "full screen is ⇧⌘3")
             check(settings.combo(for: .captureWindow) == nil, "window has no key of its own: ⇧⌘4, then Space")
-            for action in ShortcutAction.allCases where ![.copyText, .openHistory, .captureImageArea, .captureFullScreen].contains(action) {
+            check(settings.combo(for: .quickLook)?.display == "⌃⌥⌘C", "Quick Look is ⌃⌥⌘C")
+            for action in ShortcutAction.allCases where ![.copyText, .openHistory, .quickLook, .captureImageArea, .captureFullScreen].contains(action) {
                 check(settings.combo(for: action) == nil, "\(action) has no default")
             }
-            check(settings.all.count == 4, "four shortcuts by default")
+            check(settings.all.count == 5, "five shortcuts by default")
             check(!settings.all.values.contains(KeyCombo(keyCode: kVK_ANSI_V, modifiers: cmdKey | shiftKey)), "⌘⇧V is not global")
         }
 
@@ -95,16 +96,17 @@ private let shiftCmd3 = KeyCombo(keyCode: kVK_ANSI_3, modifiers: cmdKey | shiftK
             let fake = FakeRegistrar()
             let center = HotKeyCenter(registrar: fake)
             check(center.apply(settings.all).isEmpty, "defaults registered")
-            check(Set(fake.live) == [optionC, historyKeys, shiftCmd4, shiftCmd3], "live: \(fake.live.map(\.display))")
+            let quickLookKeys = KeyCombo(keyCode: kVK_ANSI_C, modifiers: controlKey | optionKey | cmdKey)
+            check(Set(fake.live) == [optionC, historyKeys, shiftCmd4, shiftCmd3, quickLookKeys], "live: \(fake.live.map(\.display))")
             fake.log.removeAll()
             let newKeys = KeyCombo(keyCode: kVK_ANSI_H, modifiers: controlKey | optionKey | cmdKey)
             settings.setCombo(newKeys, for: .openHistory)
             center.apply(settings.all)
             check(fake.log == ["-⌃⌥⌘V", "+⌃⌥⌘H#\(ShortcutAction.openHistory.hotKeyID)"], "log: \(fake.log)")
-            check(Set(fake.live) == [optionC, newKeys, shiftCmd4, shiftCmd3], "live after change: \(fake.live.map(\.display))")
+            check(Set(fake.live) == [optionC, newKeys, shiftCmd4, shiftCmd3, quickLookKeys], "live after change: \(fake.live.map(\.display))")
             settings.setCombo(nil, for: .copyText)
             center.apply(settings.all)
-            check(Set(fake.live) == [newKeys, shiftCmd4, shiftCmd3], "⌥C unregistered")
+            check(Set(fake.live) == [newKeys, shiftCmd4, shiftCmd3, quickLookKeys], "⌥C unregistered")
             center.unregisterAll()
             check(fake.live.isEmpty && center.registeredCombos.isEmpty, "all unregistered")
         }

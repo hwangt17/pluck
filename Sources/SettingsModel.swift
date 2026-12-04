@@ -33,6 +33,7 @@ extension ShortcutAction {
         case .captureWindow: return "Capture window"
         case .captureFullScreen: return "Capture full screen"
         case .openHistory: return "Open history"
+        case .quickLook: return "Quick look at last copy"
         }
     }
 
@@ -40,6 +41,7 @@ extension ShortcutAction {
         switch self {
         case .copyText: return "Drag over anything on screen"
         case .copyTerminal: return "Exact text when the terminal allows it"
+        case .quickLook: return "The last five copies in full, without switching apps"
         default: return nil
         }
     }

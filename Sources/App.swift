@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var glyph: GlyphAnimator!
     private let hud = PluckHUD()
     private let menuPanel = MenuPanelController()
+    private let quickLook = QuickLookController()
     private let textCheck = TextCheckWindow()
     /// The right-click menu. Attached to the status item only while it's open, so a left click opens the panel.
     private var statusMenu: NSMenu!
@@ -148,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.copyToClipboard(item)
         }
         menuPanel.onReturn = { [weak self] id in self?.pastePanelEntry(id) }
+        quickLook.onCopy = { [weak self] id in self?.copyAgain(id) }
         menuPanel.onSettings = { [weak self] in self?.openSettings() }
     }
 
@@ -232,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem("Copy Terminal Area", action: #selector(captureTerminal), key: "", to: menu)
         menu.addItem(.separator())
         addItem("Clipboard History…", action: #selector(showHistory), for: .openHistory, to: menu)
+        addItem("Quick Look Last Copy", action: #selector(showQuickLook), for: .quickLook, to: menu)
         addItem("Enable Original Text Access…", action: #selector(enableOriginalText), key: "", to: menu)
         let hint = NSMenuItem(title: "For selected terminal text, use ⌘C for exact text", action: nil, keyEquivalent: "")
         hint.isEnabled = false
@@ -295,15 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func panelActions() -> PanelActions {
         PanelActions(
             paste: { [weak self] id in self?.pastePanelEntry(id) },
-            copyAgain: { [weak self] id in
-                // The same restore History uses, then the Copied again pop-up.
-                guard let self, let entry = self.store.entries.first(where: { $0.id == id }) else { NSSound.beep(); return }
-                self.menuPanel.close()
-                guard self.restore(entry) else { return }
-                self.capturePointer = nil
-                self.captureSelection = nil
-                self.showCard(.card(for: .copiedAgain(detail: entrySummary(entry))))
-            },
+            copyAgain: { [weak self] id in self?.copyAgain(id) },
             capture: { [weak self] action in
                 guard let self else { return }
                 // capture(as:) closes the panel and waits for it to leave the screen.
@@ -330,6 +325,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.menuPanel.close()
                 self?.onboarding.show(repair: true)
             })
+    }
+
+    /// Copy again (the panel's page, or ↩ in Quick Look): the same restore History uses, then the
+    /// Copied again pop-up.
+    private func copyAgain(_ id: UUID) {
+        guard let entry = store.entries.first(where: { $0.id == id }) else { NSSound.beep(); return }
+        menuPanel.close()
+        quickLook.close()
+        guard restore(entry) else { return }
+        capturePointer = nil
+        captureSelection = nil
+        showCard(.card(for: .copiedAgain(detail: entrySummary(entry))))
+    }
+
+    /// Quick Look Last Copy: the newest copies in full; pressed again, the next older one.
+    @objc private func showQuickLook() {
+        menuPanel.close()
+        if !quickLook.isVisible {
+            if !historyPaused { store.captureNow() }
+            quickLook.images.prepare(Array(store.entries.prefix(RecentCard.limit))) { [weak self] entry, done in
+                guard let self else { done(nil); return }
+                self.store.loadItems(for: entry, done: done)
+            }
+        }
+        quickLook.shortcutPressed(items: peekItems(store.entries, now: Date()))
     }
 
     /// The panel's Paste (and ↩): the recent copy showing (the newest when none is), into the app
@@ -425,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .captureWindow: capture(as: .window)
         case .captureFullScreen: capture(as: .fullScreen)
         case .openHistory: showHistory()
+        case .quickLook: showQuickLook()
         }
     }
 

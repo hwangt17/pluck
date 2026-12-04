@@ -17,6 +17,7 @@ enum ScreenRenderer {
             for scheme in schemes {
                 renderScreens(scheme, to: dir)
                 renderHistory(scheme, to: dir)
+                renderQuickLook(scheme, to: dir)
                 renderSettings(scheme, to: dir)
                 renderOnboarding(scheme, to: dir)
             }
@@ -126,6 +127,37 @@ enum ScreenRenderer {
         .padding(10)
         .background(desk(scheme))
         write(sheet, scheme: scheme, to: dir.appendingPathComponent("huds-\(suffix).png"))
+    }
+
+    // MARK: Quick Look
+
+    /// The peek on each kind of copy: prose, the terminal command, the table, the image, and nothing yet.
+    @MainActor private static func renderQuickLook(_ scheme: ColorScheme, to dir: URL) {
+        let suffix = scheme == .dark ? "dark" : "light"
+        let now = Date()
+        var entries = sampleRecent(now: now)
+        // A longer note than the panel's, to show the peek wraps and scrolls.
+        entries[0] = ClipEntry(id: entries[0].id, date: entries[0].date, kind: .text,
+                               preview: "The quarterly report shows revenue grew 18% while costs stayed flat across all three regions.\n\n"
+                                   + "North: 21%, helped by two new stores and a strong holiday season.\nSouth: 16%, in line with the plan.\n"
+                                   + "West: 17%, after a slow first month.\n\nNext quarter we expect growth to slow a little as the new stores settle in, "
+                                   + "and we will keep costs flat by sharing one warehouse between the North and West regions.",
+                               key: "sample", byteCount: 600, types: [["public.utf8-plain-text"]], inlineItems: nil,
+                               source: entries[0].source, capture: CaptureInfo(mode: .text, exact: true, lines: 8))
+        let items = peekItems(entries, now: now)
+        let images = PanelThumbnails()
+        if let image = items.first(where: \.isImage) { images.set(sampleThumbnail(), for: image.id) }
+        let shots: [(String, [PeekItem], Int)] = [("text", items, 0), ("code", items, 1), ("table", items, 2), ("image", items, 3), ("empty", [], 0)]
+        for (name, list, page) in shots {
+            let pager = PanelPager(page: list.indices.contains(page) ? list[page].id : nil)
+            let view = PeekView(items: list, pager: pager, images: images)
+                .environment(\.pluckStill, true)
+                .compositingGroup()
+                .shadow(color: .black.opacity(scheme == .dark ? 0.6 : 0.28), radius: 30, y: 18)
+                .padding(40)
+                .background(desk(scheme))
+            write(view, scheme: scheme, to: dir.appendingPathComponent("quicklook-\(name)-\(suffix).png"))
+        }
     }
 
     // MARK: History
